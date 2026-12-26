@@ -4450,7 +4450,7 @@ function upload(){
   var c=collect(),now=Date.now();
   var payload={version:1,app:APP_ID,actualizadoEn:now,dispositivo:deviceId(),datos:c.datos,keyTimes:c.keyTimes,deleted:c.deleted};
   var texto=JSON.stringify(payload),gen=String(now),trozos=[];
-  for(var i=0;i<texto.length;i+=600000)trozos.push(texto.slice(i,i+600000));
+  for(var i=0;i<texto.length;i+=300000)trozos.push(texto.slice(i,i+300000));
   if(!trozos.length)trozos=[""];
   var ref=appRef(),batch=db.batch();
   trozos.forEach(function(t,i){batch.set(ref.collection("trozos").doc(gen+"-"+i),{generacion:gen,orden:i,datos:t});});
