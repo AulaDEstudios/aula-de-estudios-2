@@ -802,6 +802,12 @@ mark.hl{border-radius:4px;padding:0 1px;color:inherit}
 .aula-quiz-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:13px}
 .aula-btn{display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:12px;padding:12px 20px;font-weight:700;background:var(--teal);color:#fff;cursor:pointer}
 .aula-btn-soft{display:inline-flex;align-items:center;justify-content:center;border:1.5px solid var(--line);border-radius:12px;padding:12px 20px;font-weight:700;background:var(--surface);color:var(--teal-dark);cursor:pointer}
+
+.pred-aviso{border:2px solid #b8860b;background:#fdf0d5;color:#5c4303;border-radius:14px;padding:12px 14px;margin:12px 0;line-height:1.45}
+.pred-prob{display:inline-block;font-weight:800;border-radius:999px;padding:2px 10px;margin:4px 0;background:#fdf0d5;color:#7a5603}
+.pred-tabla{overflow-x:auto;margin:10px 0}.pred-tabla .tcap{font-weight:800;margin-bottom:6px}
+.pred-tabla table{border-collapse:collapse;min-width:100%;font-size:15px}
+.pred-tabla th,.pred-tabla td{border:1px solid var(--border,#d4dce9);padding:7px 9px;text-align:left;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -1611,8 +1617,11 @@ function progView(course){
     v.sesiones=p.sessions.filter(function(s){return s.mode!=="ordenanzas"}).map(function(s){
       return{date:String(s.createdAt).slice(0,10),title:sessionTitle(s),ok:s.correct,
         total:s.total,blank:Math.max(0,(s.total||0)-(s.correct||0)),mode:s.mode,
-        nota:null,max:null,apto:s.total?s.correct/s.total>=0.5:null,createdAt:s.createdAt}});
+        nota:s.predictivo?s.nota:null,max:s.predictivo?100:null,
+        apto:s.predictivo?s.apto:(s.total?s.correct/s.total>=0.5:null),createdAt:s.createdAt}});
     v.sims=p.sessions.filter(function(s){return s.mode==="simulacro"}).map(function(s){
+      if(s.predictivo&&s.parts)return{date:String(s.createdAt).slice(0,10),
+        title:"Simulacro predictivo",nota:s.nota,max:100,apto:s.apto,parts:s.parts};
       var rs=p.results.filter(function(r){return r.sessionId===s.id});
       var p1=rs.slice(0,60),p2=rs.slice(65,115);
       function cnt(a){var ok=a.filter(function(r){return r.correct}).length;return{ok:ok,bad:a.length-ok}}
@@ -1645,6 +1654,7 @@ function progView(course){
   return v;
 }
 function sessionTitle(s){
+  if(s.mode==="simulacro"&&(s.predictivo||s.topic==="predictivo"))return "Simulacro predictivo";
   if(s.mode==="simulacro")return "Examen completo como el real";
   if(s.mode==="recomendado")return "Test recomendado";
   if(s.mode==="repaso")return "Repaso de fallos";
@@ -2281,7 +2291,7 @@ function renderQ(){
     esc(item.caso.texto)+"</p></div>":"";
   $("#qCaso").innerHTML=casoHtml;
   $("#qText").textContent=item.q;
-  $("#qTabla").innerHTML=item.tabla?tablaHTML(item.tabla):"";
+  $("#qTabla").innerHTML=item.tablaHtml?'<div class="pred-tabla">'+item.tablaHtml+"</div>":item.tabla?tablaHTML(item.tabla):"";
   var revealed=q.mode==="instant"&&q.revealed[q.idx];
   var letras=["A","B","C","D","E"];
   $("#qOpts").innerHTML=item.o.map(function(txt,i){
@@ -2423,7 +2433,7 @@ function finishQuiz(auto){
     partsRes=cfg.parts.map(function(p){
       var items=cfg.items.slice(p.from,p.to),ans=q.answers.slice(p.from,p.to);
       var r=resultadoParte(items,ans,p.cfg);r.title=p.title;r.cfg=p.cfg;return r});
-    if(course.slug==="age"&&cfg.simId==="completo")
+    if(course.slug==="age"&&(cfg.simId==="completo"||cfg.simId==="predictivo"))
       ageRes=ageEval(partsRes[0].ok,partsRes[0].bad,partsRes[1].ok,partsRes[1].bad);
   }
   recordQuiz(course,cfg,q.answers,seconds,partsRes,ageRes);
@@ -2450,8 +2460,13 @@ function recordQuiz(course,cfg,answers,seconds,partsRes,ageRes){
       var id=p.nextId++;
       var mode=cfg.kind==="simulacro"?"simulacro":cfg.kind==="recomendado"?"recomendado"
         :cfg.kind==="repaso"?"repaso":cfg.kind==="marcadas"?"marcadas":"aprendizaje";
-      p.sessions.push({id:id,mode:mode,topic:cfg.topic||mode,correct:ok,total:main.length,
-        seconds:seconds,p1Seconds:0,p2Seconds:0,createdAt:new Date().toISOString()});
+      var sess={id:id,mode:mode,topic:cfg.topic||mode,correct:ok,total:main.length,
+        seconds:seconds,p1Seconds:0,p2Seconds:0,createdAt:new Date().toISOString()};
+      if(cfg.simId==="predictivo"&&partsRes&&ageRes){
+        sess.predictivo=true;sess.nota=ageRes.final;sess.apto=ageRes.apto;
+        sess.parts=partsRes.map(function(r){return{title:r.title,nota:r.nota,ok:r.ok,bad:r.bad,blank:r.blank}});
+      }
+      p.sessions.push(sess);
       items.forEach(function(item,i){
         if(item.reserva||answers[i]===null)return;
         p.results.push({id:p.nextId++,sessionId:id,questionNum:item.num,
@@ -2459,7 +2474,7 @@ function recordQuiz(course,cfg,answers,seconds,partsRes,ageRes){
       });
       /* marcadas */
       items.forEach(function(item,i){
-        if(!item.num)return;
+        if(!item.num||item.predictivo)return;
         var marked=state.quiz.flags[i];
         var ix=p.marked.findIndex(function(m){return m.num===item.num});
         if(marked&&ix<0)p.marked.push({num:item.num,createdAt:new Date().toISOString()});
@@ -2561,10 +2576,11 @@ function renderResult(cfg,q,partsRes,ageRes,auto){
       '<p class="small muted" style="margin:0 0 4px">'+esc(item.tema)+"</p>"+
       (item.caso?"<p class='small'><b>"+esc(item.caso.titulo)+":</b> "+esc(item.caso.texto)+"</p>":"")+
       "<h3>"+esc(item.q)+"</h3>"+
-      (item.tabla?tablaHTML(item.tabla):"")+
+      (item.tablaHtml?'<div class="pred-tabla">'+item.tablaHtml+"</div>":item.tabla?tablaHTML(item.tabla):"")+
       "<p><b>Respuesta correcta ("+letras[item.c]+"):</b> "+esc(item.o[item.c])+"</p>"+
       (a!==null&&a!==item.c?"<p><b>Tu respuesta ("+letras[a]+"):</b> "+esc(item.o[a])+"</p>":"")+
       (item.e?'<p class="why">'+esc(item.e)+"</p>":"")+
+      (item.predictivo?'<p><span class="pred-prob">Probabilidad estimada: '+esc(item.prob)+'</span></p><p class="why"><b>Por qué puede caer:</b> '+esc(item.why)+"</p>":"")+
       (item.steps?"<ol class='steps'>"+item.steps.map(function(s){return "<li>"+esc(s)+"</li>"}).join("")+"</ol>":"")+
       "</article>";
   }).join("");
@@ -2653,7 +2669,7 @@ function ageFallos(){
   p.sessions.forEach(function(s){sess[s.id]=s});
   var byQ={};
   p.results.slice().sort(function(a,b){return a.id-b.id}).forEach(function(r){
-    if(String(r.topic||"").indexOf("ordenanzas")===0)return;
+    if(String(r.topic||"").indexOf("ordenanzas")===0||r.questionNum>=800000)return;
     var s=sess[r.sessionId],d=s?String(s.createdAt).slice(0,10):today();
     var rec=byQ[r.questionNum]||{num:r.questionNum,stage:0,due:null,done:false,last:null};
     if(r.correct){
@@ -2788,6 +2804,14 @@ function simDefs(course){
        "Cada parte se transforma a 0–50 por tramos: el corte de referencia vale 25 y la directa máxima, 50",
        "Cortes de referencia del último examen (23 de mayo de 2026): 29,00 en la primera y 21,33 en la segunda",
        "Nota final = parte 1 + parte 2, sobre 100. Hay que superar los dos cortes"]},
+    {id:"predictivo",title:"Simulacro predictivo",featured:true,minutes:110,
+     desc:"Un examen montado como si fueras el tribunal: preguntas nuevas, redactadas al estilo de las que caen, apostando por los artículos, plazos y trampas que más se repiten, con el reparto por temas del examen de mayo de 2026 y las novedades del programa 2026. En la corrección, cada pregunta lleva su probabilidad estimada (alta, media o baja) y el porqué.",
+     aviso:"Ojo: esto es una predicción por patrones, no el examen real ni una filtración. Nadie sabe qué preguntas caerán; lo que sí se repite es el patrón: mismos artículos, mismos plazos, mismas trampas, con el supuesto cambiado.",
+     chips:["110 preguntas + 10 de reserva","110 min","Fallo resta 1/3","Probabilidad y porqué al corregir"],
+     formula:["Directa de cada parte = aciertos − errores/3",
+       "Cada parte se transforma a 0–50 por tramos: el corte de referencia vale 25 y la directa máxima, 50",
+       "Cortes de referencia del último examen (23 de mayo de 2026): 29,00 en la primera y 21,33 en la segunda",
+       "Nota final = parte 1 + parte 2, sobre 100. Hay que superar los dos cortes"]},
     {id:"parte1",title:"Solo la primera parte",minutes:60,
      desc:"60 preguntas + 5 de reserva: Bloque I, aptitud verbal y numérica y bloques de tabla.",
      chips:["60 + 5 de reserva","60 min","Fallo resta 1/3"]},
@@ -2837,18 +2861,22 @@ function renderSimulacros(){
   $("#simHeadSub").textContent="Exámenes completos con tiempo, como el día de la prueba en "+c.short+
     ". Con mapa de preguntas: vuelve a las que dejes en blanco y marca las dudosas para revisar.";
   var v=progView(c);
-  var last=v.sims.length?v.sims[v.sims.length-1]:null;
+  var last=v.sims.filter(function(x){return x.title!=="Simulacro predictivo"}).slice(-1)[0]||null;
+  var lastPred=v.sims.filter(function(x){return x.title==="Simulacro predictivo"}).slice(-1)[0]||null;
   $("#simGrid").innerHTML=simDefs(c).map(function(s){
     return '<article class="card sim'+(s.featured?" sim-featured":"")+'">'+
-      (s.featured?'<p class="eyebrow" style="margin:0">Como el día del examen</p>':"")+
+      (s.featured?'<p class="eyebrow" style="margin:0">'+(s.id==="predictivo"?"Predicción por patrones":"Como el día del examen")+'</p>':"")+
       "<h3>"+esc(s.title)+"</h3>"+
       '<div class="meta">'+s.chips.map(function(ch){
         return '<span class="chip">'+esc(ch)+"</span>"}).join("")+"</div>"+
       "<p>"+esc(s.desc)+"</p>"+
+      (s.aviso?'<p class="pred-aviso">'+esc(s.aviso)+"</p>":"")+
       (s.formula?'<div class="formula-box"><b>Cómo se calcula la nota</b>'+
         s.formula.map(function(f){return "<span>"+esc(f)+"</span>"}).join("")+"</div>":"")+
-      (s.featured&&last?"<p><b>Último simulacro:</b> "+fmtNota(last.nota)+"/"+last.max+
+      (s.id==="completo"&&last?"<p><b>Último simulacro:</b> "+fmtNota(last.nota)+"/"+last.max+
         (last.apto?" · Apto":" · No apto")+" · "+fechaCorta(last.date)+"</p>":"")+
+      (s.id==="predictivo"&&lastPred?"<p><b>Último predictivo:</b> "+fmtNota(lastPred.nota)+"/"+lastPred.max+
+        (lastPred.apto?" · Apto":" · No apto")+" · "+fechaCorta(lastPred.date)+"</p>":"")+
       '<button type="button" class="btn '+(s.featured?"amber":"")+'" data-sim="'+s.id+'">Empezar</button>'+
       "</article>";
   }).join("");
@@ -2913,6 +2941,20 @@ function startSim(id){
           sel=sel.concat(pick(pool.filter(function(q){return q.topic===t&&q.level===pair[0]}),pair[1]))})});
       startQuiz({title:def.title,subtitle:"30 ejercicios · 25 minutos",
         items:prep(shuffle(sel)),kind:"psico",topic:"simulacro",minutes:25,simId:id},"examen");
+      return;
+    }
+    if(id==="predictivo"){
+      var ex=window.AULA_PRED.montar();
+      var itemsP=ex.map(function(q,i){
+        var m=/Tema (\d+)/.exec(q.t);
+        return{q:q.q,o:q.o,c:q.a,e:q.e,tema:q.t,reserva:q.reserva,
+          prob:q.p,why:q.w,predictivo:true,tablaHtml:q.tabla||null,
+          topicKey:m?"tema-"+m[1]:"psicotecnicos",num:800000+i};});
+      var cfgP={valor:1,resta:1/3,max:50,aprobado:25};
+      addPart("Primera parte · Bloque I + psicotécnicas (60 + 5)",itemsP.slice(0,65),cfgP);
+      addPart("Segunda parte · Bloque II (50 + 5)",itemsP.slice(65,120),cfgP);
+      startQuiz({title:def.title,subtitle:def.chips.join(" · "),items:items,parts:parts,
+        kind:"simulacro",topic:"predictivo",minutes:110,simId:id},"examen");
       return;
     }
     var ap=ageSimParts();
@@ -3508,6 +3550,367 @@ document.addEventListener("DOMContentLoaded",init);
 
 </script>
 <!-- aula-firebase-sync:inicio -->
+<script data-aula-predictivo="1">
+/* Simulacro predictivo Auxiliar AGE C2: banco y montaje reutilizados tal cual
+   del espacio simulacro-predictivo-auxiliar-age. Predicción por patrones,
+   no examen real ni filtración. */
+window.AULA_PRED=(function(){
+"use strict";
+function shuffle(a){a=a.slice();for(var i=a.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1));var t=a[i];a[i]=a[j];a[j]=t;}return a;}
+function rnd(n){return Math.floor(Math.random()*n);}
+function pick(a){return a[rnd(a.length)];}
+function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;");}
+var WHY={
+ art:"Artículo de los más repetidos en exámenes anteriores de Auxiliar AGE: el tribunal cambia el supuesto, no el dato.",
+ plazo:"Los plazos son el clásico del tribunal: caen casi cada convocatoria con el supuesto cambiado.",
+ cifra:"Las cifras clave (miembros, mayorías, porcentajes) se repiten año tras año en el Bloque I.",
+ trampa:"Trampa típica de tribunal: dos opciones casi iguales y solo una es literal de la norma.",
+ concepto:"Concepto base del tema que el tribunal pregunta de forma rotatoria en cada convocatoria.",
+ atajo:"Atajo de uso diario: es lo que más pregunta el tribunal en ofimática, no la teoría.",
+ menu:"Ruta de menú muy preguntada: el tribunal pide dónde está la función, con las opciones parecidas.",
+ funcion:"Función de las más usadas en el puesto: aparece en casi todos los exámenes de ofimática.",
+ novedad:"Novedad del programa 2026: el tribunal suele estrenar el temario nuevo en la primera convocatoria.",
+ admin:"Situación típica de ventanilla: el tribunal la plantea como caso práctico breve.",
+ verbal:"Tipo verbal fijo en las psicotécnicas de Auxiliar AGE (ortografía y sinónimos/antónimos).",
+ num:"Tipo numérico fijo en las psicotécnicas: cambia el número, no el mecanismo.",
+ tabla:"Bloque de tabla fijo al final de las psicotécnicas, como en el examen de mayo de 2026."
+};
+function Q(t,p,k,q,o,a,e,w){return{t:t,p:p,k:k,q:q,o:o,a:a,e:e,w:w||WHY[k]||WHY.concepto};}
+/* ================= BANCO · BLOQUE I (temas 1-16) ================= */
+var B1=[
+/* Tema 1 */
+Q("Tema 1 · Constitución","alta","art","Según el artículo 1.1 de la Constitución, España se constituye en un Estado social y democrático de Derecho que propugna como valores superiores de su ordenamiento jurídico:",["La libertad, la justicia, la igualdad y el pluralismo político","La libertad, la seguridad, la igualdad y la solidaridad","La justicia, la igualdad, la fraternidad y el pluralismo político","La libertad, la justicia, la equidad y la participación ciudadana"],0,"Art. 1.1 CE: libertad, justicia, igualdad y pluralismo político. Es de las preguntas más repetidas del Bloque I."),
+Q("Tema 1 · Constitución","alta","trampa","¿Cuál de los siguientes principios NO se garantiza en el artículo 9.3 de la Constitución?",["La jerarquía normativa","La publicidad de las normas","La proporcionalidad de las sanciones","La interdicción de la arbitrariedad de los poderes públicos"],2,"El art. 9.3 garantiza legalidad, jerarquía normativa, publicidad de las normas, irretroactividad de las disposiciones sancionadoras no favorables o restrictivas de derechos, seguridad jurídica, responsabilidad e interdicción de la arbitrariedad. La proporcionalidad no figura en la lista."),
+Q("Tema 1 · Constitución","alta","plazo","Un detenido debe ser puesto en libertad o a disposición de la autoridad judicial, según el artículo 17.2 de la Constitución, en el plazo máximo de:",["24 horas","48 horas","72 horas","96 horas"],2,"Art. 17.2 CE: la detención preventiva no puede durar más del tiempo estrictamente necesario y, en todo caso, en el plazo máximo de 72 horas el detenido será puesto en libertad o a disposición judicial."),
+Q("Tema 1 · Constitución","media","trampa","Según el artículo 18.2 de la Constitución, la entrada o registro en un domicilio sin consentimiento del titular solo es posible:",["Con autorización de la autoridad administrativa competente","En virtud de resolución judicial o en caso de flagrante delito","Con autorización del Ministerio Fiscal en todo caso","Cuando lo ordene un agente de la autoridad en persecución de un delito leve"],1,"Art. 18.2 CE: el domicilio es inviolable; ninguna entrada o registro podrá hacerse sin consentimiento del titular o resolución judicial, salvo en caso de flagrante delito."),
+Q("Tema 1 · Constitución","alta","plazo","Para celebrar una manifestación en un lugar de tránsito público, la comunicación previa a la autoridad debe hacerse, con carácter general:",["Con una antelación mínima de 10 días naturales y máxima de 30","Con una antelación mínima de 15 días hábiles","Con una antelación mínima de 5 días naturales","No es necesaria comunicación previa, basta con avisar el mismo día"],0,"Art. 21 CE y LO 9/1983: comunicación previa con antelación mínima de 10 días naturales y máxima de 30; en casos de urgencia, 24 horas. No se necesita autorización, solo comunicar."),
+Q("Tema 1 · Constitución","alta","trampa","¿Cuál de los siguientes derechos NO puede ser suspendido en los estados de excepción o de sitio según el artículo 55.1 de la Constitución?",["El derecho de huelga del artículo 28.2","La inviolabilidad del domicilio del artículo 18.2","El derecho a la vida del artículo 15","El derecho de reunión del artículo 21"],2,"El art. 55.1 permite suspender, entre otros, los arts. 17.2, 18.2, 18.3, 19, 20.1.a) y d), 20.5, 21, 28.2 y 37.2. El derecho a la vida (art. 15) nunca es suspendible."),
+Q("Tema 1 · Constitución","alta","art","El recurso de amparo ante el Tribunal Constitucional protege los derechos reconocidos en:",["Los artículos 14 a 29 y la objeción de conciencia del 30.2","Todos los derechos del Título I, artículos 10 a 55","Los artículos 15 a 29 únicamente","Los principios rectores de los artículos 39 a 52"],0,"Art. 53.2 CE: amparo para el art. 14, la Sección 1ª del Capítulo II (arts. 15 a 29) y la objeción de conciencia del art. 30.2."),
+Q("Tema 1 · Constitución","media","art","Según el artículo 10.2 de la Constitución, las normas relativas a los derechos fundamentales se interpretarán de conformidad con:",["La jurisprudencia del Tribunal Supremo","La Declaración Universal de Derechos Humanos y los tratados internacionales ratificados por España","Las recomendaciones del Defensor del Pueblo","El Derecho de la Unión Europea exclusivamente"],1,"Art. 10.2 CE: interpretación conforme a la Declaración Universal de Derechos Humanos y a los tratados y acuerdos internacionales ratificados por España."),
+/* Tema 2 */
+Q("Tema 2 · TC, reforma y Corona","alta","novedad","Tras la reforma del artículo 69.3 de la Constitución, ¿cuántos senadores elige la isla de Formentera?",["Ninguno, vota junto con Ibiza para elegir uno","Uno, al igual que Ibiza, que elige otro","Dos","Uno, alternándose con Ibiza en cada legislatura"],1,"La reforma del art. 69.3 CE hace que Ibiza y Formentera elijan un senador cada una; antes elegían uno conjuntamente. Es la novedad constitucional más preguntable de esta convocatoria.","Reforma constitucional reciente: el tribunal suele preguntar la novedad en la primera convocatoria tras su aprobación."),
+Q("Tema 2 · TC, reforma y Corona","alta","cifra","El Tribunal Constitucional se compone de 12 miembros nombrados por el Rey. ¿Cuántos de ellos son propuestos por el Congreso de los Diputados?",["Dos","Tres","Cuatro","Seis"],2,"Art. 159 CE: 4 a propuesta del Congreso (por mayoría de 3/5), 4 del Senado (3/5), 2 del Gobierno y 2 del CGPJ. Mandato de 9 años, renovándose por terceras partes cada 3."),
+Q("Tema 2 · TC, reforma y Corona","media","cifra","El Presidente del Tribunal Constitucional es nombrado por el Rey a propuesta del propio Tribunal por un periodo de:",["Tres años, reelegible una sola vez","Cinco años, sin posibilidad de reelección","Nueve años, coincidiendo con su mandato de magistrado","Cuatro años, reelegible sin límite"],0,"Art. 160 CE: el Presidente del TC se nombra por 3 años y puede ser reelegido una sola vez."),
+Q("Tema 2 · TC, reforma y Corona","alta","cifra","En el procedimiento ordinario de reforma constitucional del artículo 167, la aprobación exige:",["Mayoría absoluta de cada Cámara","Mayoría de tres quintos de cada Cámara","Mayoría de dos tercios de cada Cámara","Mayoría simple del Congreso y absoluta del Senado"],1,"Art. 167 CE: 3/5 de cada Cámara; si no hay acuerdo, comisión mixta y, en última instancia, 2/3 del Congreso con mayoría absoluta del Senado. Referéndum si lo pide 1/10 de una Cámara en 15 días."),
+Q("Tema 2 · TC, reforma y Corona","alta","trampa","¿Cuál de las siguientes materias exige el procedimiento agravado de reforma del artículo 168 de la Constitución?",["La regulación del Defensor del Pueblo","La organización territorial del Estado del Título VIII, en cualquier caso","Los derechos fundamentales de la Sección 1ª del Capítulo II del Título I","El régimen electoral general"],2,"El art. 168 se reserva a la revisión total o a la que afecte al Título Preliminar, a la Sección 1ª del Capítulo II del Título I (derechos fundamentales) o al Título II (la Corona): 2/3 de cada Cámara, disolución, nuevas Cortes que ratifiquen por 2/3 y referéndum obligatorio."),
+Q("Tema 2 · TC, reforma y Corona","media","art","Según el artículo 64 de la Constitución, de los actos del Rey serán responsables:",["El propio Rey, al ser inviolable solo en el ámbito penal","Las personas que los refrenden","El Presidente del Congreso","El Consejo de Ministros en pleno, siempre"],1,"Art. 64 CE: los actos del Rey serán refrendados por el Presidente del Gobierno y, en su caso, por los ministros competentes; de ellos responden las personas que los refrendan. La persona del Rey es inviolable (art. 56.3)."),
+/* Tema 3 */
+Q("Tema 3 · Cortes y Defensor del Pueblo","alta","cifra","Según el artículo 68 de la Constitución, el Congreso de los Diputados se compone de:",["Un mínimo de 300 y un máximo de 400 diputados","Exactamente 350 diputados en todo caso","Un mínimo de 250 y un máximo de 350 diputados","Un mínimo de 300 y un máximo de 350 diputados"],0,"Art. 68.1 CE: mínimo 300 y máximo 400 diputados; la LOREG fija 350. La circunscripción electoral es la provincia."),
+Q("Tema 3 · Cortes y Defensor del Pueblo","alta","cifra","En cada provincia se eligen, con carácter general, ¿cuántos senadores?",["Dos","Tres","Cuatro","Uno por cada 100.000 habitantes"],2,"Art. 69.2 CE: 4 senadores por provincia; Ceuta y Melilla eligen 2 cada una. Las Comunidades Autónomas designan además uno y otro más por cada millón de habitantes (art. 69.5)."),
+Q("Tema 3 · Cortes y Defensor del Pueblo","alta","cifra","El Defensor del Pueblo es elegido por las Cortes Generales por un periodo de:",["Cuatro años","Cinco años","Seis años","Nueve años"],1,"LO 3/1981: el Defensor del Pueblo es elegido por las Cortes Generales por mayoría de 3/5 de cada Cámara, por 5 años. No está sujeto a mandato imperativo."),
+Q("Tema 3 · Cortes y Defensor del Pueblo","media","cifra","La iniciativa legislativa popular requiere, según el artículo 87.3 de la Constitución, un mínimo de:",["100.000 firmas acreditadas","250.000 firmas acreditadas","500.000 firmas acreditadas","1.000.000 de firmas acreditadas"],2,"Art. 87.3 CE: no menos de 500.000 firmas acreditadas; no procede en materias de ley orgánica, tributarias, internacionales ni en la prerrogativa de gracia."),
+Q("Tema 3 · Cortes y Defensor del Pueblo","alta","plazo","Un decreto-ley debe ser sometido a debate y votación de totalidad en el Congreso en el plazo de:",["Quince días desde su promulgación","Treinta días siguientes a su promulgación","Dos meses desde su publicación","No hay plazo, basta con convalidarlo en la legislatura"],1,"Art. 86.2 CE: los decretos-leyes deberán ser inmediatamente sometidos a debate y votación de totalidad al Congreso, convocado al efecto si no estuviere reunido, en el plazo de los 30 días siguientes a su promulgación."),
+Q("Tema 3 · Cortes y Defensor del Pueblo","alta","trampa","Para que prospere una moción de censura contra el Gobierno se requiere:",["Mayoría simple del Congreso","Mayoría absoluta del Congreso e incluir un candidato a la Presidencia del Gobierno","Mayoría de tres quintos de ambas Cámaras","Mayoría absoluta del Senado"],1,"Art. 113 CE: la moción de censura debe ser propuesta por al menos 1/10 de los diputados, incluir un candidato a Presidente y aprobarse por mayoría absoluta del Congreso. No puede votarse hasta que transcurran 5 días desde su presentación."),
+/* Tema 4 */
+Q("Tema 4 · Poder Judicial","alta","cifra","El Consejo General del Poder Judicial está integrado por el Presidente del Tribunal Supremo y:",["Veinte vocales","Doce vocales","Dieciséis vocales","Veinticuatro vocales"],0,"Art. 122.3 CE: el CGPJ se compone del Presidente del Tribunal Supremo, que lo preside, y 20 vocales: 12 jueces y magistrados y 8 juristas de reconocida competencia (4 del Congreso y 4 del Senado, por 3/5). Mandato de 5 años."),
+Q("Tema 4 · Poder Judicial","media","art","El Fiscal General del Estado es nombrado por el Rey:",["A propuesta del CGPJ","A propuesta del Gobierno, oído el CGPJ","A propuesta del Congreso por mayoría de tres quintos","A propuesta del Ministro de Justicia, oído el Consejo de Estado"],1,"Art. 124.4 CE: el Fiscal General del Estado será nombrado por el Rey, a propuesta del Gobierno, oído el Consejo General del Poder Judicial."),
+Q("Tema 4 · Poder Judicial","media","concepto","La institución del Jurado, prevista en el artículo 125 de la Constitución, permite la participación de los ciudadanos en la Administración de Justicia:",["En todos los procesos penales","En los procesos penales que la ley determine, así como en los tribunales consuetudinarios y tradicionales","Solo en los juicios por delitos contra la Administración pública","Únicamente en el Tribunal Supremo"],1,"Art. 125 CE: los ciudadanos podrán ejercer la acción popular y participar en la Administración de Justicia mediante la institución del Jurado, en la forma y con respecto a aquellos procesos penales que la ley determine."),
+/* Tema 5 */
+Q("Tema 5 · Gobierno","alta","cifra","En la investidura del Presidente del Gobierno, si el candidato no obtiene la mayoría absoluta en la primera votación, se somete la misma propuesta a nueva votación cuarenta y ocho horas después, bastando entonces:",["Mayoría de tres quintos","Mayoría simple","Mayoría absoluta del Senado","Mayoría de dos tercios"],1,"Art. 99.3 CE: primera votación por mayoría absoluta; 48 horas después basta la mayoría simple. Si en dos meses desde la primera votación ningún candidato obtiene la confianza, se disuelven las Cámaras."),
+Q("Tema 5 · Gobierno","alta","trampa","¿Cuál de las siguientes NO es una causa de cese del Gobierno según el artículo 101 de la Constitución?",["La celebración de elecciones generales","La pérdida de la confianza parlamentaria","La dimisión del Presidente del Gobierno","La aprobación de una ley contraria a su programa"],3,"Art. 101 CE: el Gobierno cesa tras la celebración de elecciones generales, en los casos de pérdida de la confianza parlamentaria previstos en la Constitución, o por dimisión o fallecimiento de su Presidente. Sigue en funciones hasta la toma de posesión del nuevo Gobierno."),
+Q("Tema 5 · Gobierno","media","concepto","Las disposiciones del Gobierno que contienen legislación delegada reciben el nombre de:",["Decretos-leyes","Decretos legislativos","Reglamentos ejecutivos","Órdenes ministeriales"],1,"Art. 85 CE: las disposiciones del Gobierno que contengan legislación delegada recibirán el título de decretos legislativos (textos articulados o refundidos, arts. 82 a 85)."),
+/* Tema 6 */
+Q("Tema 6 · Gobierno Abierto y Agenda 2030","media","concepto","La Agenda 2030 de Naciones Unidas se compone de:",["10 Objetivos de Desarrollo Sostenible y 100 metas","17 Objetivos de Desarrollo Sostenible y 169 metas","20 Objetivos de Desarrollo Sostenible y 200 metas","15 Objetivos de Desarrollo Sostenible y 150 metas"],1,"La Agenda 2030 (2015) fija 17 ODS y 169 metas, con horizonte en 2030."),
+Q("Tema 6 · Gobierno Abierto y Agenda 2030","baja","concepto","¿Cuál de los siguientes NO es un principio del Gobierno Abierto?",["Transparencia","Participación ciudadana","Rendición de cuentas","Centralización de la información"],3,"El Gobierno Abierto se apoya en transparencia, participación, rendición de cuentas e integridad pública. La centralización de la información es lo contrario de su espíritu."),
+/* Tema 7 */
+Q("Tema 7 · Transparencia","alta","plazo","El plazo máximo para resolver una solicitud de acceso a la información pública, según la Ley 19/2013, es de:",["Quince días hábiles","Un mes, ampliable por otro mes si el volumen o la complejidad lo justifican","Dos meses en todo caso","Tres meses"],1,"Art. 20 Ley 19/2013: la resolución se notificará en el plazo máximo de un mes desde la recepción de la solicitud, ampliable por otro mes por volumen o complejidad, previa notificación al solicitante."),
+Q("Tema 7 · Transparencia","alta","trampa","Si transcurre el plazo máximo sin que se haya dictado y notificado resolución expresa sobre una solicitud de acceso a la información pública, se entenderá que la solicitud ha sido:",["Estimada por silencio positivo","Desestimada por silencio negativo","Archivada sin más trámite","Elevada automáticamente al Consejo de Transparencia"],1,"Art. 20.4 Ley 19/2013: transcurrido el plazo máximo sin resolución expresa, la solicitud se entenderá desestimada. Es una de las excepciones clásicas al silencio positivo."),
+Q("Tema 7 · Transparencia","media","plazo","Contra la resolución en materia de acceso a la información pública puede interponerse reclamación potestativa ante el Consejo de Transparencia y Buen Gobierno en el plazo de:",["Quince días hábiles","Un mes","Dos meses","Tres meses"],1,"Art. 24 Ley 19/2013: reclamación potestativa ante el Consejo de Transparencia en el plazo de un mes; sustituye a los recursos administrativos ordinarios."),
+/* Tema 8 */
+Q("Tema 8 · Administración General del Estado","alta","trampa","¿Cuál de los siguientes es un órgano superior de la Administración General del Estado según la Ley 40/2015?",["El Subsecretario","El Secretario de Estado","El Director General","El Secretario General Técnico"],1,"Art. 55 Ley 40/2015: son órganos superiores los Ministros y los Secretarios de Estado. Son órganos directivos los Subsecretarios, Secretarios Generales, Secretarios Generales Técnicos, Directores Generales y Subdirectores Generales."),
+Q("Tema 8 · Administración General del Estado","alta","concepto","El Delegado del Gobierno en una Comunidad Autónoma:",["Es nombrado por el Presidente de la Comunidad Autónoma","Representa al Gobierno de la Nación en el territorio de la Comunidad Autónoma y dirige la Administración General del Estado en el territorio","Es elegido por la Asamblea legislativa autonómica","Depende orgánicamente del Presidente de la Comunidad Autónoma"],1,"Art. 154 CE y Ley 40/2015: el Delegado del Gobierno representa al Gobierno en la Comunidad Autónoma y dirige y supervisa la AGE en el territorio. Es nombrado por Real Decreto del Consejo de Ministros a propuesta del Presidente del Gobierno."),
+Q("Tema 8 · Administración General del Estado","media","concepto","Los Secretarios de Estado son nombrados y separados por:",["Real Decreto del Consejo de Ministros, a propuesta del Presidente del Gobierno o del Ministro correspondiente","Orden del Ministro correspondiente","Real Decreto a propuesta del Ministro de Hacienda y Función Pública","Resolución del Subsecretario del departamento"],0,"Art. 62 Ley 40/2015: los Secretarios de Estado se nombran y separan por Real Decreto del Consejo de Ministros a propuesta del Presidente del Gobierno o del miembro del Gobierno a cuyo departamento pertenezcan."),
+Q("Tema 8 · Administración General del Estado","media","concepto","En las provincias, la representación del Gobierno y la dirección de la Administración General del Estado corresponde a:",["El Presidente de la Diputación Provincial","El Subdelegado del Gobierno","El Gobernador Civil","El Delegado provincial de Hacienda"],1,"Ley 40/2015: en cada provincia existe un Subdelegado del Gobierno, bajo la inmediata dependencia del Delegado del Gobierno en la Comunidad Autónoma."),
+/* Tema 9 */
+Q("Tema 9 · Organización territorial","alta","art","Las competencias exclusivas del Estado se enumeran en el artículo de la Constitución:",["148","149","150","152"],1,"Art. 149 CE: competencias exclusivas del Estado. El art. 148 recoge las que pueden asumir las Comunidades Autónomas."),
+Q("Tema 9 · Organización territorial","media","concepto","Los Estatutos de Autonomía se aprueban mediante:",["Ley ordinaria de las Cortes Generales","Ley orgánica","Real Decreto-ley","Ley de la Asamblea autonómica"],1,"Art. 81 y 147 CE: los Estatutos de Autonomía se aprueban por ley orgánica y forman parte del ordenamiento jurídico del Estado."),
+Q("Tema 9 · Organización territorial","media","concepto","Según la Ley 7/1985, reguladora de las Bases del Régimen Local, son entidades locales territoriales:",["El municipio, la provincia y la isla en los archipiélagos balear y canario","Solo el municipio y la provincia","El municipio, la comarca y la mancomunidad","La provincia y la Comunidad Autónoma"],0,"Art. 3 Ley 7/1985: son entidades locales territoriales el municipio, la provincia y la isla en los archipiélagos balear y canario. Comarcas y mancomunidades son entidades locales no territoriales."),
+/* Tema 10 */
+Q("Tema 10 · Unión Europea","alta","cifra","El Presidente del Consejo Europeo es elegido por un mandato de:",["Cinco años, sin renovación","Dos años y medio, renovable una sola vez","Cuatro años, renovable una vez","Seis meses, en rotación entre los Estados miembros"],1,"Art. 15 TUE: el Consejo Europeo elige a su Presidente por mayoría cualificada por un mandato de dos años y medio, renovable una sola vez."),
+Q("Tema 10 · Unión Europea","media","cifra","La presidencia del Consejo de la Unión Europea se ejerce por rotación entre los Estados miembros por periodos de:",["Seis meses","Un año","Dos años y medio","Cinco años"],0,"La presidencia del Consejo de la UE rota cada seis meses entre los Estados miembros (tríos de presidencia)."),
+Q("Tema 10 · Unión Europea","alta","cifra","La mayoría cualificada en el Consejo de la UE requiere, con carácter general, el voto favorable de al menos el 55 % de los Estados miembros que representen como mínimo:",["El 50 % de la población de la Unión","El 65 % de la población de la Unión","El 75 % de la población de la Unión","El 60 % de la población de la Unión"],1,"Doble mayoría: 55 % de los Estados miembros (al menos 15) que representen al menos el 65 % de la población total de la UE."),
+/* Tema 11 */
+Q("Tema 11 · Procedimiento administrativo","alta","plazo","Cuando la norma reguladora del procedimiento no fije plazo máximo para resolver y notificar, este será de:",["Un mes","Tres meses","Seis meses","Doce meses"],1,"Art. 21.3 Ley 39/2015: si las normas reguladoras no fijan plazo máximo, este será de tres meses. El plazo fijado por norma no podrá exceder de seis meses salvo ley o Derecho de la UE."),
+Q("Tema 11 · Procedimiento administrativo","alta","plazo","El recurso de alzada contra un acto que no pone fin a la vía administrativa debe interponerse en el plazo de:",["Quince días hábiles","Un mes, si el acto es expreso","Dos meses","Tres meses"],1,"Art. 122 Ley 39/2015: el plazo para interponer el recurso de alzada será de un mes si el acto fuera expreso; si no lo fuera, en cualquier momento a partir del día siguiente a aquel en que se produzcan los efectos del silencio."),
+Q("Tema 11 · Procedimiento administrativo","alta","trampa","El recurso potestativo de reposición contra un acto que pone fin a la vía administrativa:",["Es obligatorio antes de acudir a la vía contencioso-administrativa","Puede interponerse en el plazo de un mes, y no se podrá acudir a la vía contenciosa hasta que se resuelva expresamente o se produzca su desestimación presunta","Debe interponerse en el plazo de dos meses","Se interpone ante el órgano superior jerárquico del que dictó el acto"],1,"Arts. 123 y 124 Ley 39/2015: reposición potestativa en un mes ante el mismo órgano que dictó el acto; el plazo máximo para resolver y notificar es de un mes."),
+Q("Tema 11 · Procedimiento administrativo","alta","trampa","¿Cuál de los siguientes actos es nulo de pleno derecho según el artículo 47 de la Ley 39/2015?",["El dictado con un defecto de forma que no produzca indefensión","El dictado por órgano manifiestamente incompetente por razón de la materia o del territorio","El que incurra en desviación de poder","El dictado fuera del plazo establecido, en todo caso"],1,"Art. 47.1.b) Ley 39/2015: son nulos de pleno derecho los actos dictados por órgano manifiestamente incompetente por razón de la materia o del territorio. La desviación de poder y los defectos de forma son causa de anulabilidad (art. 48)."),
+Q("Tema 11 · Procedimiento administrativo","media","plazo","Practicada una notificación electrónica, si el interesado no accede a su contenido en el plazo de diez días naturales desde su puesta a disposición:",["La notificación se tendrá por rechazada, salvo que de oficio o a instancia del destinatario se compruebe la imposibilidad técnica o material del acceso","La notificación pierde toda validez y debe repetirse en papel","El plazo para recurrir no empieza a contar nunca","Se entiende estimada la pretensión del interesado"],0,"Art. 43.2 Ley 39/2015: transcurridos diez días naturales sin acceso, la notificación se entiende rechazada, salvo imposibilidad técnica o material de acceso."),
+Q("Tema 11 · Procedimiento administrativo","media","plazo","La declaración de lesividad de un acto anulable favorable a los interesados no podrá adoptarse una vez transcurridos:",["Dos años desde que se dictó el acto","Cuatro años desde que se dictó el acto administrativo","Cinco años desde su notificación","Un año desde que se dictó el acto"],1,"Art. 107 Ley 39/2015: la declaración de lesividad no podrá adoptarse una vez transcurridos cuatro años desde que se dictó el acto administrativo."),
+/* Tema 12 */
+Q("Tema 12 · Protección de datos","alta","plazo","El responsable del tratamiento debe facilitar al interesado la información sobre las actuaciones realizadas en respuesta a una solicitud de ejercicio de derechos en el plazo máximo de:",["Quince días","Un mes, prorrogable por otros dos meses en caso de solicitudes complejas o numerosas","Dos meses en todo caso","Tres meses"],1,"Art. 12 RGPD: plazo de un mes desde la recepción de la solicitud, prorrogable por otros dos meses atendiendo a la complejidad y al número de solicitudes."),
+Q("Tema 12 · Protección de datos","alta","plazo","En caso de violación de la seguridad de los datos personales, el responsable del tratamiento debe notificarla a la autoridad de control, a más tardar:",["En 24 horas desde que tenga constancia","En 72 horas desde que tenga constancia, salvo que sea improbable que constituya un riesgo para los derechos y libertades","En el plazo de un mes","Solo si se lo requiere la Agencia Española de Protección de Datos"],1,"Art. 33 RGPD: notificación a la autoridad de control sin dilación indebida y, a más tardar, 72 horas después de haber tenido constancia, salvo improbabilidad de riesgo."),
+Q("Tema 12 · Protección de datos","media","cifra","En España, el tratamiento de datos personales de un menor de edad fundado en su consentimiento solo es lícito si el menor tiene, al menos:",["13 años","14 años","16 años","18 años"],1,"Art. 7 LO 3/2018: el consentimiento del menor es válido a partir de los 14 años (el RGPD permitía bajar de 16 a 13; España fijó 14)."),
+/* Tema 13 */
+Q("Tema 13 · Personal funcionario","alta","concepto","Para acceder al Cuerpo General Auxiliar de la Administración del Estado (subgrupo C2) se exige estar en posesión del título de:",["Bachiller o técnico","Graduado en Educación Secundaria Obligatoria","Técnico superior","Diplomado universitario"],1,"Art. 76 TREBEP: para el subgrupo C2 se exige el título de graduado en educación secundaria obligatoria; para el C1, bachiller o técnico."),
+Q("Tema 13 · Personal funcionario","media","plazo","La Oferta de Empleo Público deberá ejecutarse en el plazo improrrogable de:",["Un año","Dos años","Tres años","Cinco años"],2,"Art. 70 TREBEP: la Oferta de Empleo Público o instrumento similar deberá ejecutarse en el plazo improrrogable de tres años."),
+Q("Tema 13 · Personal funcionario","media","trampa","¿Cuál de las siguientes NO es una clase de empleado público según el artículo 8 del TREBEP?",["Funcionarios de carrera","Funcionarios interinos","Personal eventual","Personal estatutario de la Administración General del Estado"],3,"Art. 8 TREBEP: los empleados públicos se clasifican en funcionarios de carrera, funcionarios interinos, personal laboral (fijo, por tiempo indefinido o temporal) y personal eventual."),
+/* Tema 14 */
+Q("Tema 14 · Derechos y permisos","alta","novedad","El permiso por nacimiento para la madre biológica y para el progenitor distinto de la madre biológica tiene actualmente una duración de:",["16 semanas","18 semanas","20 semanas","24 semanas"],2,"El permiso por nacimiento se amplió a 20 semanas para cada progenitor. Las 6 primeras semanas tras el parto son obligatorias e ininterrumpidas.","Permiso ampliado recientemente: el tribunal pregunta la cifra nueva, no la de los temarios antiguos (16 semanas)."),
+Q("Tema 14 · Derechos y permisos","alta","plazo","El permiso por matrimonio o registro o constitución formalizada por documento público de pareja de hecho es de:",["Diez días hábiles","Quince días","Veinte días naturales","Un mes"],1,"Art. 48 TREBEP: permiso de quince días por matrimonio o registro o constitución formalizada por documento público de pareja de hecho."),
+Q("Tema 14 · Derechos y permisos","alta","plazo","Las vacaciones anuales retribuidas de los funcionarios públicos son de:",["30 días naturales","22 días hábiles","25 días hábiles","20 días hábiles"],1,"Art. 50 TREBEP: vacaciones anuales retribuidas de veintidós días hábiles por año natural (o los días proporcionales si el tiempo de servicio es menor)."),
+Q("Tema 14 · Derechos y permisos","media","plazo","Las faltas disciplinarias muy graves prescriben a los:",["Seis meses","Dos años","Tres años","Cinco años"],2,"Art. 97 TREBEP: las faltas muy graves prescriben a los tres años, las graves a los dos años y las leves a los seis meses."),
+/* Tema 15 */
+Q("Tema 15 · Presupuesto del Estado","alta","plazo","El Gobierno debe presentar el proyecto de Ley de Presupuestos Generales del Estado ante el Congreso de los Diputados:",["Antes del 1 de octubre del año anterior al que se refieran","Antes del 31 de diciembre del año anterior","Durante el mes de enero del ejercicio","Antes del 1 de septiembre del año anterior"],0,"Art. 134.3 CE: el Gobierno deberá presentar ante el Congreso los Presupuestos Generales del Estado al menos tres meses antes de la expiración de los del año anterior, es decir, antes del 1 de octubre."),
+Q("Tema 15 · Presupuesto del Estado","media","concepto","Si la Ley de Presupuestos no se aprueba antes del primer día del ejercicio económico correspondiente:",["Se prorrogan automáticamente los Presupuestos del ejercicio anterior hasta la aprobación de los nuevos","La Administración queda sin autorización para gastar","Se aplica el presupuesto presentado por el Gobierno","Deben convocarse elecciones generales"],0,"Art. 134.4 CE: si la Ley de Presupuestos no se aprobara antes del primer día del ejercicio, se considerarán automáticamente prorrogados los del ejercicio anterior."),
+/* Tema 16 */
+Q("Tema 16 · Igualdad y dependencia","alta","cifra","En las ofertas de empleo público se reservará un cupo de las vacantes para ser cubiertas entre personas con discapacidad no inferior al:",["2 por ciento","5 por ciento","7 por ciento","10 por ciento"],2,"Art. 59 TREBEP: en las ofertas de empleo público se reservará un cupo no inferior al 7 por ciento de las vacantes para personas con discapacidad, del que al menos el 2 por ciento lo será para personas con discapacidad intelectual."),
+Q("Tema 16 · Igualdad y dependencia","media","cifra","Las empresas están obligadas a elaborar y aplicar un plan de igualdad cuando su plantilla sea de:",["25 o más personas trabajadoras","50 o más personas trabajadoras","100 o más personas trabajadoras","250 o más personas trabajadoras"],1,"Art. 45 LO 3/2007 (tras el RD-ley 6/2019): plan de igualdad obligatorio en empresas de 50 o más personas trabajadoras."),
+Q("Tema 16 · Igualdad y dependencia","media","concepto","Según la Ley 39/2006, de Promoción de la Autonomía Personal y Atención a las personas en situación de dependencia, los grados de dependencia son:",["Dos: moderada y severa","Tres: moderada, severa y gran dependencia","Cuatro: leve, moderada, severa y total","Tres: leve, moderada y gran dependencia"],1,"Art. 26 Ley 39/2006: Grado I, dependencia moderada; Grado II, dependencia severa; Grado III, gran dependencia.")
+];
+/* ================= BANCO · ACTIVIDAD ADMINISTRATIVA (temas 17-20) ================= */
+var B2A=[
+Q("Tema 17 · Atención al público","alta","admin","Un ciudadano acude a la oficina muy alterado, alzando la voz porque su expediente lleva meses sin resolverse. La actuación más adecuada del empleado que le atiende es:",["Responderle en el mismo tono para que se calme","Escucharle sin interrumpir, mostrar comprensión y ofrecerle información concreta sobre su expediente y las vías de reclamación","Decirle que vuelva otro día cuando esté más tranquilo","Pasarle directamente con el jefe de servicio sin escucharle"],1,"En atención al público: escucha activa, empatía, no interrumpir ni elevar el tono, dar información concreta y ofrecer las vías formales (queja, reclamación) sin derivar sin atender."),
+Q("Tema 17 · Atención al público","media","admin","Al atender a una persona ciega que accede a la oficina, lo correcto es:",["Agarrarla del brazo y guiarla directamente a una silla","Identificarse, ofrecerse a ayudar y, si acepta, ofrecerle el brazo para que se agarre, describiéndole el entorno","Hablarle en voz muy alta para que nos localice","Dirigirse a su acompañante en lugar de a ella"],1,"Atención a personas con discapacidad visual: identificarse, preguntar si necesita ayuda, ofrecer el brazo (no agarrar), describir el espacio y dirigirse directamente a la persona."),
+Q("Tema 17 · Atención al público","media","admin","Al atender a una persona sorda que se comunica en lengua de signos y no hay intérprete disponible, la actuación adecuada es:",["Hablarle gritando y muy despacio","Comunicarse por escrito o con medios visuales, mirándola de frente y articulando con claridad si lee los labios","Pedirle que vuelva acompañada de un familiar","Darle un folleto y dar por terminada la atención"],1,"Con personas sordas: contacto visual, buena iluminación, hablar de frente sin gritar y apoyarse en la comunicación escrita o visual si no hay intérprete de lengua de signos."),
+Q("Tema 17 · Atención al público","baja","concepto","La atención al público en la Administración puede prestarse por los canales:",["Presencial, telefónico y telemático","Solo presencial y telefónico","Solo telemático, desde la Ley 39/2015","Presencial y por correo postal únicamente"],0,"La atención ciudadana se presta por canal presencial, telefónico (060) y telemático (sede electrónica, Punto de Acceso General)."),
+Q("Tema 17 · Atención al público","media","admin","Una usuaria en silla de ruedas llega a un mostrador alto sin zona rebajada. Lo más correcto es:",["Atenderla desde detrás del mostrador aunque no la veamos bien","Salir a atenderla en un espacio accesible, situándose a su altura visual","Pedirle que se ponga de pie si puede","Decirle que haga el trámite por internet"],1,"Accesibilidad en la atención: atender en un espacio accesible y a la altura de los ojos de la persona, sin obligarla a adaptarse a un mostrador inadecuado."),
+Q("Tema 18 · Información, quejas y petición","alta","plazo","Presentada una queja o sugerencia sobre el funcionamiento de un servicio, la unidad responsable debe informar al ciudadano de las actuaciones realizadas en el plazo máximo de:",["Diez días hábiles","Veinte días hábiles","Un mes","Tres meses"],1,"RD 208/1996: las quejas y sugerencias deben contestarse en el plazo máximo de 20 días hábiles, informando de las actuaciones realizadas."),
+Q("Tema 18 · Información, quejas y petición","alta","plazo","En el ejercicio del derecho de petición, la autoridad u órgano competente debe acusar recibo de la petición en el plazo de:",["Diez días desde su recepción","Quince días hábiles","Un mes","No existe obligación de acusar recibo"],0,"Art. 6 LO 4/2001: acuse de recibo en 10 días; la contestación y notificación de la decisión debe producirse en el plazo máximo de 3 meses."),
+Q("Tema 18 · Información, quejas y petición","media","concepto","La información administrativa de carácter particular es aquella que:",["Se refiere a la estructura y fines de los órganos administrativos","Concierne al estado o contenido de los procedimientos en tramitación y solo puede facilitarse a las personas que tengan la condición de interesados","Se publica en el BOE para conocimiento general","Solo puede facilitarse a otras Administraciones"],1,"RD 208/1996: información general (organización, competencias, requisitos) frente a información particular (estado de procedimientos), reservada a los interesados."),
+Q("Tema 18 · Información, quejas y petición","media","trampa","Las quejas y sugerencias presentadas por los ciudadanos sobre el funcionamiento de los servicios públicos:",["Tienen la consideración de recurso administrativo","No tienen en ningún caso la calificación de recurso administrativo ni su presentación interrumpe los plazos establecidos","Suspenden la eficacia del acto administrativo","Deben presentarse siempre ante el Defensor del Pueblo"],1,"RD 208/1996: las quejas y sugerencias no tienen la calificación de recurso administrativo y su presentación no interrumpe ni suspende plazos."),
+Q("Tema 18 · Información, quejas y petición","baja","concepto","El teléfono único de información de la Administración General del Estado es el:",["012","060","112","901"],1,"El 060 es el teléfono de información de la AGE; el 112 es emergencias y el 012 es autonómico en muchas comunidades."),
+Q("Tema 19 · Documento, registro y archivo","alta","concepto","El registro electrónico de cada Administración u Organismo debe permitir la presentación de documentos:",["Solo en días hábiles y en horario de oficina","Todos los días del año durante las veinticuatro horas","De lunes a viernes, de 9 a 14 horas","Solo con cita previa"],1,"Art. 31 Ley 39/2015: el registro electrónico permitirá la presentación de documentos todos los días del año durante las 24 horas; la presentación en día inhábil se entiende realizada en la primera hora del primer día hábil siguiente."),
+Q("Tema 19 · Documento, registro y archivo","media","concepto","Las copias auténticas de documentos públicos administrativos o privados tienen la misma validez y eficacia que:",["El documento original","Una fotocopia compulsada por un notario, únicamente","Un documento privado","Ninguna, solo sirven a efectos informativos"],0,"Art. 27 Ley 39/2015: las copias auténticas tendrán la misma validez y eficacia que los documentos originales."),
+Q("Tema 19 · Documento, registro y archivo","media","concepto","En el ciclo de vida de los documentos, el archivo de oficina o de gestión custodia la documentación:",["De forma permanente, por su valor histórico","Durante su tramitación y uso frecuente por la unidad productora","Solo cuando el procedimiento ha prescrito","Únicamente en soporte papel"],1,"Fases del archivo: de oficina o gestión (uso frecuente), central, intermedio e histórico (conservación permanente)."),
+Q("Tema 19 · Documento, registro y archivo","alta","trampa","Cuando un interesado presenta un documento en papel en una oficina de asistencia en materia de registros, esta deberá:",["Quedarse con el original y devolverle una copia","Digitalizarlo e incorporarlo al expediente administrativo electrónico, devolviéndole el original","Enviarlo por correo interno al órgano competente sin digitalizar","Rechazarlo si existe sede electrónica"],1,"Art. 16.5 Ley 39/2015: los documentos presentados de manera presencial deberán ser digitalizados por la oficina de asistencia e incorporados al expediente electrónico, devolviéndose los originales al interesado."),
+Q("Tema 19 · Documento, registro y archivo","baja","concepto","El conjunto de datos que describen el contexto, contenido y estructura de un documento electrónico y permiten su gestión se denomina:",["Firma electrónica","Metadatos","Huella digital","Código seguro de verificación"],1,"Los metadatos describen el documento electrónico (contexto, contenido, estructura, gestión) conforme al Esquema Nacional de Interoperabilidad."),
+Q("Tema 20 · Administración electrónica","alta","concepto","El Punto de Acceso General electrónico de la Administración General del Estado se encuentra en:",["www.administracion.gob.es","www.boe.es","www.sede.gob.es","www060.gob.es"],0,"El Punto de Acceso General (PAGe) es administracion.gob.es: puerta de entrada a la información y servicios de la AGE, con la Carpeta Ciudadana."),
+Q("Tema 20 · Administración electrónica","alta","concepto","El sistema Cl@ve permite a los ciudadanos identificarse ante las Administraciones públicas mediante:",["Solo el DNI electrónico","Clave permanente, clave PIN y certificado electrónico, entre otros medios","Únicamente usuario y contraseña del correo electrónico","La tarjeta sanitaria"],1,"Cl@ve es el sistema común de identificación, autenticación y firma: Cl@ve PIN, Cl@ve permanente y certificados electrónicos (incluido DNIe)."),
+Q("Tema 20 · Administración electrónica","media","trampa","La Carpeta Ciudadana del Punto de Acceso General permite al ciudadano, entre otras cosas:",["Consultar el estado de sus expedientes y sus notificaciones y comunicaciones","Modificar los datos de su DNI","Presentar la declaración de la renta sin identificarse","Acceder a los expedientes de cualquier otro ciudadano"],0,"La Carpeta Ciudadana permite consultar expedientes, notificaciones, datos personales en poder de la Administración y apoderamientos, previa identificación."),
+Q("Tema 20 · Administración electrónica","alta","concepto","Están obligados a relacionarse por medios electrónicos con las Administraciones Públicas, entre otros:",["Todas las personas físicas en cualquier trámite","Las personas jurídicas y las entidades sin personalidad jurídica","Los mayores de 65 años en todo caso","Solo los funcionarios públicos"],1,"Art. 14.2 Ley 39/2015: obligación para personas jurídicas, entidades sin personalidad jurídica, profesionales con colegiación obligatoria, representantes de obligados y empleados públicos en los trámites por su condición de empleado."),
+Q("Tema 20 · Administración electrónica","media","concepto","La sede electrónica es:",["La página web institucional de un ministerio","La dirección electrónica disponible para los ciudadanos a través de redes de telecomunicaciones cuya titularidad corresponde a una Administración Pública","El edificio donde se ubica un registro","El portal de transparencia de cada Administración"],1,"Art. 38 Ley 40/2015: la sede electrónica es la dirección electrónica cuya titularidad corresponde a una Administración Pública u organismo, a través de la cual se realizan actuaciones y trámites con garantías jurídicas."),
+Q("Tema 20 · Administración electrónica","media","plazo","Las notificaciones electrónicas se practican mediante la puesta a disposición del interesado del acto en la sede electrónica o dirección electrónica habilitada. El acceso se entiende producido:",["Cuando el interesado accede al contenido de la notificación","A las 24 horas de su puesta a disposición, en todo caso","Cuando la Administración envía un aviso por correo electrónico","Al tercer día hábil siguiente"],0,"Art. 43 Ley 39/2015: la notificación se entiende practicada en el momento en que se produzca el acceso a su contenido; si en 10 días naturales no se accede, se entiende rechazada.")
+];
+/* ================= BANCO · OFIMÁTICA (temas 21-28) ================= */
+var B2B=[
+/* Tema 21 */
+Q("Tema 21 · Informática básica y seguridad","alta","concepto","La memoria RAM de un ordenador se caracteriza por ser:",["No volátil: conserva los datos sin alimentación","Volátil: pierde su contenido al apagarse el equipo","Solo de lectura","Un dispositivo de almacenamiento masivo"],1,"La RAM es memoria volátil de trabajo: pierde su contenido al apagar. El almacenamiento permanente lo dan SSD/HDD."),
+Q("Tema 21 · Informática básica y seguridad","media","cifra","Un byte está formado por:",["4 bits","8 bits","16 bits","1024 bits"],1,"1 byte = 8 bits. Y 1 KB = 1024 bytes en la medida binaria clásica que pregunta el tribunal."),
+Q("Tema 21 · Informática básica y seguridad","alta","novedad","Recibes un correo que imita a tu banco pidiéndote que pulses un enlace e introduzcas tus claves. Este tipo de fraude se denomina:",["Ransomware","Phishing","Spyware","Denegación de servicio"],1,"El phishing suplanta a una entidad de confianza para robar credenciales. Seguridad de la información es epígrafe nuevo del Tema 21 en el programa 2026.","Seguridad de la información entró en el programa 2026: el tribunal estrena epígrafe con preguntas de este tipo."),
+Q("Tema 21 · Informática básica y seguridad","alta","novedad","La regla 3-2-1 de copias de seguridad recomienda:",["3 copias de los datos, en 2 soportes distintos, 1 de ellas fuera del lugar habitual","3 copias en el mismo disco, 2 carpetas, 1 contraseña","Copiar cada 3 días, 2 veces, en 1 soporte","3 usuarios, 2 contraseñas, 1 administrador"],0,"Regla 3-2-1: tres copias, en dos soportes diferentes, una de ellas fuera de la oficina (por ejemplo, en la nube)."),
+Q("Tema 21 · Informática básica y seguridad","media","novedad","El programa malicioso que cifra los archivos del equipo y exige un pago para recuperarlos se llama:",["Troyano","Ransomware","Adware","Rootkit"],1,"El ransomware secuestra los datos cifrándolos y pide un rescate. La defensa: copias de seguridad, actualizaciones y no abrir adjuntos sospechosos."),
+Q("Tema 21 · Informática básica y seguridad","media","concepto","La unidad de estado sólido (SSD) se diferencia del disco duro tradicional (HDD) en que:",["Tiene partes móviles más rápidas","No tiene partes móviles y ofrece mayor velocidad de acceso","Solo sirve para copias de seguridad","Necesita desfragmentarse periódicamente"],1,"El SSD usa memoria flash, sin partes móviles: más rápido y silencioso. No conviene desfragmentarlo."),
+Q("Tema 21 · Informática básica y seguridad","baja","concepto","El software que gestiona los recursos del ordenador y sirve de intermediario entre el usuario y el hardware es:",["El procesador de textos","El sistema operativo","El navegador web","La BIOS únicamente"],1,"El sistema operativo (Windows 11, por ejemplo) gestiona hardware, archivos, procesos y la interfaz con el usuario."),
+Q("Tema 21 · Informática básica y seguridad","media","novedad","La autenticación en dos factores (2FA) mejora la seguridad porque:",["Hace la contraseña más larga automáticamente","Exige, además de la contraseña, un segundo elemento de verificación, como un código en el móvil","Impide que el equipo se conecte a internet","Cifra todos los archivos del disco"],1,"2FA: algo que sabes (contraseña) más algo que tienes (móvil, código). Aunque roben la contraseña, no basta para entrar."),
+/* Tema 22 */
+Q("Tema 22 · Windows 11","alta","atajo","En Windows 11, la combinación de teclas que bloquea el equipo es:",["Windows + L","Windows + D","Windows + E","Windows + I"],0,"Windows + L bloquea la sesión. Es el atajo que el tribunal pregunta casi cada año: al levantarse del puesto, bloquear."),
+Q("Tema 22 · Windows 11","alta","atajo","En Windows 11, Windows + E sirve para:",["Abrir Configuración","Abrir el Explorador de archivos","Mostrar el escritorio","Abrir el menú Inicio"],1,"Windows + E abre el Explorador de archivos. Windows + I abre Configuración y Windows + D muestra el escritorio."),
+Q("Tema 22 · Windows 11","media","funcion","Los escritorios virtuales de Windows 11 permiten:",["Ejecutar varios sistemas operativos a la vez","Organizar las ventanas abiertas en varios escritorios y cambiar entre ellos con Windows + Tab","Compartir el escritorio con otros usuarios","Aumentar la memoria RAM"],1,"Vista de tareas (Windows + Tab): varios escritorios virtuales para separar, por ejemplo, correo y expedientes."),
+Q("Tema 22 · Windows 11","media","funcion","La función de Windows 11 que permite acoplar ventanas en diseños predefinidos al pasar el ratón sobre el botón de maximizar se llama:",["Snap Layouts (diseños de ajuste)","Widgets","Escritorios virtuales","Modo tableta"],0,"Snap Layouts: al situar el cursor sobre maximizar aparecen diseños para repartir la pantalla entre varias ventanas. También con Windows + Z."),
+Q("Tema 22 · Windows 11","baja","menu","En Windows 11, para desinstalar una aplicación se accede a:",["Configuración > Aplicaciones > Aplicaciones instaladas","Panel de control > Cuentas de usuario","Explorador de archivos > Este equipo","Menú Inicio > Documentos"],0,"Configuración > Aplicaciones > Aplicaciones instaladas, menú de la aplicación y Desinstalar."),
+Q("Tema 22 · Windows 11","media","atajo","Windows + D en Windows 11 sirve para:",["Duplicar la ventana activa","Mostrar y ocultar el escritorio minimizando las ventanas","Abrir el Administrador de tareas","Crear un nuevo escritorio virtual"],1,"Windows + D muestra el escritorio; pulsándolo de nuevo se restauran las ventanas."),
+Q("Tema 22 · Windows 11","baja","funcion","El panel de Widgets de Windows 11 se abre desde la barra de tareas o con la combinación:",["Windows + W","Windows + V","Windows + X","Windows + R"],0,"Windows + W abre el panel de Widgets (tiempo, noticias, calendario). Windows + V es el historial del portapapeles."),
+/* Tema 23 */
+Q("Tema 23 · Explorador y herramientas","alta","atajo","En el Explorador de archivos de Windows 11, para crear una carpeta nueva con el teclado se usa:",["Ctrl + N","Ctrl + Mayús + N","Alt + N","F2"],1,"Ctrl + Mayús + N crea una carpeta nueva. Ctrl + N abre una ventana nueva del Explorador."),
+Q("Tema 23 · Explorador y herramientas","alta","atajo","Para renombrar un archivo seleccionado en el Explorador de archivos se pulsa:",["F1","F2","F5","Supr"],1,"F2 renombra el elemento seleccionado. F5 actualiza la ventana."),
+Q("Tema 23 · Explorador y herramientas","media","atajo","La herramienta de captura de pantalla de Windows 11 se activa con:",["Windows + Mayús + S","Imprimir pantalla + Ctrl","Windows + C","Alt + F4"],0,"Windows + Mayús + S abre el recorte de pantalla para capturar una zona, ventana o pantalla completa."),
+Q("Tema 23 · Explorador y herramientas","media","atajo","El Administrador de tareas de Windows se abre directamente con:",["Ctrl + Alt + Supr únicamente","Ctrl + Mayús + Esc","Windows + T","Alt + Tab"],1,"Ctrl + Mayús + Esc abre directamente el Administrador de tareas. Alt + Tab cambia entre ventanas."),
+Q("Tema 23 · Explorador y herramientas","baja","funcion","Al eliminar un archivo de una unidad de red o de una memoria USB, por regla general:",["Va a la Papelera de reciclaje","Se elimina de forma permanente, sin pasar por la Papelera","Queda oculto pero recuperable","Se mueve a Documentos"],1,"La Papelera solo recoge lo borrado de discos locales internos; de unidades de red y USB se borra directamente."),
+Q("Tema 23 · Explorador y herramientas","media","atajo","El historial del portapapeles de Windows 11, que permite pegar elementos copiados anteriormente, se abre con:",["Ctrl + V","Windows + V","Windows + C","Ctrl + Mayús + V"],1,"Windows + V muestra el historial del portapapeles (hay que activarlo la primera vez)."),
+Q("Tema 23 · Explorador y herramientas","baja","menu","Para ver las propiedades de un archivo seleccionado en el Explorador puede usarse la combinación:",["Alt + Intro","Ctrl + Intro","Mayús + F10 únicamente","F4"],0,"Alt + Intro abre las Propiedades del elemento seleccionado (tamaño, fechas, atributos)."),
+/* Tema 24 */
+Q("Tema 24 · Word 365","alta","atajo","En Word 365 en español, la combinación para aplicar negrita al texto seleccionado es:",["Ctrl + B","Ctrl + N","Ctrl + K","Ctrl + S"],1,"En Word en español: Ctrl + N negrita, Ctrl + K cursiva y Ctrl + S subrayado. Ojo: Ctrl + B es Buscar."),
+Q("Tema 24 · Word 365","alta","atajo","En Word 365, para insertar un salto de página se pulsa:",["Ctrl + Intro","Mayús + Intro","Alt + Intro","Ctrl + Mayús + Intro"],0,"Ctrl + Intro inserta un salto de página. Mayús + Intro es un salto de línea dentro del mismo párrafo."),
+Q("Tema 24 · Word 365","media","atajo","En Word 365 en español, justificar un párrafo se hace con:",["Ctrl + J","Ctrl + Q","Ctrl + T","Ctrl + D"],0,"Ctrl + J justifica; Ctrl + Q alinea a la izquierda, Ctrl + T centra y Ctrl + D alinea a la derecha."),
+Q("Tema 24 · Word 365","alta","funcion","La función de Word que permite generar cartas personalizadas para muchos destinatarios a partir de una lista de datos se llama:",["Combinar correspondencia","Control de cambios","Tabla de contenido","Referencia cruzada"],0,"Combinar correspondencia: documento principal + origen de datos (por ejemplo, una tabla de Excel) para generar cartas, etiquetas o sobres."),
+Q("Tema 24 · Word 365","media","menu","Para que Word genere automáticamente una tabla de contenido con los títulos del documento es necesario:",["Aplicar estilos de título (Título 1, Título 2…) a los encabezados","Numerar las páginas previamente","Guardar el documento como plantilla","Activar el control de cambios"],0,"La tabla de contenido automática se construye a partir de los estilos de título aplicados en el documento."),
+Q("Tema 24 · Word 365","media","atajo","En Word 365, la tecla que inicia la revisión ortográfica y gramatical es:",["F5","F7","F9","F12"],1,"F7 abre el editor de revisión ortográfica y gramatical. F12 es Guardar como."),
+Q("Tema 24 · Word 365","baja","funcion","El control de cambios de Word sirve para:",["Proteger el documento con contraseña","Registrar las inserciones, eliminaciones y cambios de formato para aceptarlos o rechazarlos después","Comparar el documento con su copia de seguridad","Contar las palabras del documento"],1,"Control de cambios (pestaña Revisar): marca lo añadido, borrado o modificado para su revisión posterior."),
+Q("Tema 24 · Word 365","media","trampa","En Word 365, un salto de sección sirve, entre otras cosas, para:",["Cambiar la orientación o los márgenes de una parte del documento","Insertar una imagen","Crear una tabla","Guardar el documento en PDF"],0,"Las secciones permiten aplicar a una parte del documento distinta orientación, márgenes, columnas o encabezados y pies."),
+/* Tema 25 */
+Q("Tema 25 · Excel 365","alta","funcion","En Excel 365, la fórmula =SUMA(A1:A10) calcula:",["La media de las celdas A1 a A10","La suma de los valores del rango A1:A10","El número de celdas con datos","El valor máximo del rango"],1,"SUMA suma el rango. PROMEDIO hace la media, CONTAR cuenta números y MAX devuelve el máximo."),
+Q("Tema 25 · Excel 365","alta","trampa","En Excel, una referencia absoluta a la celda B2 se escribe:",["B2","$B$2","B$2 únicamente es la absoluta","#B#2"],1,"$B$2 es referencia absoluta (fila y columna fijas al copiar). B$2 y $B2 son mixtas. La tecla F4 alterna los tipos de referencia."),
+Q("Tema 25 · Excel 365","alta","funcion","La función de Excel que busca un valor en la primera columna de una tabla y devuelve el valor de otra columna de la misma fila es:",["BUSCARV","CONTAR.SI","SI","INDICE únicamente"],0,"BUSCARV(valor; tabla; columna; FALSO) es el clásico del tribunal; en versiones recientes también existe BUSCARX."),
+Q("Tema 25 · Excel 365","media","trampa","Si en una celda de Excel aparece el error #¡DIV/0! significa que:",["La fórmula divide entre cero o entre una celda vacía","El valor buscado no existe","La columna es demasiado estrecha","Falta un paréntesis"],0,"#¡DIV/0! es división por cero. #N/A es valor no disponible y #### indica columna estrecha."),
+Q("Tema 25 · Excel 365","media","funcion","La función CONTAR.SI en Excel sirve para:",["Sumar las celdas que cumplen un criterio","Contar las celdas de un rango que cumplen un criterio","Contar las celdas vacías","Ordenar los datos según un criterio"],1,"CONTAR.SI(rango; criterio) cuenta cuántas celdas cumplen la condición; SUMAR.SI suma las que la cumplen."),
+Q("Tema 25 · Excel 365","media","menu","La opción Inmovilizar paneles de Excel permite:",["Proteger la hoja con contraseña","Mantener visibles las filas o columnas de encabezado al desplazarse por la hoja","Bloquear las celdas para que no se editen","Fijar el tamaño de impresión"],1,"Vista > Inmovilizar paneles: los encabezados quedan fijos mientras se recorre una tabla larga."),
+Q("Tema 25 · Excel 365","baja","atajo","En Excel 365, para insertar la fecha actual en una celda se pulsa:",["Ctrl + ;","Ctrl + :","Alt + F","Ctrl + H"],0,"Ctrl + ; inserta la fecha actual; Ctrl + Mayús + : inserta la hora actual."),
+Q("Tema 25 · Excel 365","media","funcion","Una tabla dinámica de Excel sirve para:",["Dibujar gráficos en 3D","Resumir y analizar grandes cantidades de datos agrupándolos por campos","Proteger los datos con contraseña","Convertir la hoja en una base de datos Access"],1,"Las tablas dinámicas resumen datos por categorías (sumas, cuentas, promedios) sin alterar los datos originales."),
+/* Tema 26 */
+Q("Tema 26 · Access 365","alta","concepto","En Access 365, el objeto que almacena los datos en filas (registros) y columnas (campos) es:",["La consulta","La tabla","El formulario","El informe"],1,"La tabla guarda los datos. Consultas, formularios e informes trabajan sobre las tablas."),
+Q("Tema 26 · Access 365","alta","concepto","La clave principal de una tabla de Access:",["Puede repetirse en varios registros","Identifica de forma única cada registro y no admite valores nulos ni duplicados","Es siempre un campo de texto","Solo puede ser un campo autonumérico"],1,"La clave principal identifica unívocamente cada registro: sin duplicados y sin nulos."),
+Q("Tema 26 · Access 365","media","concepto","Una relación uno a varios entre dos tablas de Access significa que:",["Un registro de la primera tabla puede tener muchos registros coincidentes en la segunda","Cada registro de la primera tiene exactamente uno en la segunda","Ambas tablas tienen el mismo número de registros","No puede activarse la integridad referencial"],0,"Uno a varios es la relación más habitual: por ejemplo, un expediente con muchas actuaciones."),
+Q("Tema 26 · Access 365","media","funcion","En Access, una consulta de selección sirve para:",["Borrar registros de una tabla","Recuperar y mostrar los datos que cumplen unos criterios","Crear la estructura de una tabla nueva","Imprimir etiquetas"],1,"La consulta de selección extrae datos según criterios; las de acción (actualización, eliminación, datos anexados) modifican datos."),
+Q("Tema 26 · Access 365","baja","concepto","El objeto de Access pensado para introducir y ver los datos en pantalla de forma cómoda es:",["El informe","El formulario","La macro","La tabla"],1,"Formularios para introducir y consultar datos en pantalla; informes para presentarlos e imprimirlos."),
+Q("Tema 26 · Access 365","media","trampa","La integridad referencial en Access garantiza que:",["No se puedan crear registros en la tabla relacionada cuyo valor de clave externa no exista en la tabla principal","Todas las tablas tengan el mismo número de campos","Los datos se guarden cifrados","No se puedan borrar tablas"],0,"Con integridad referencial activada, Access impide registros huérfanos y controla borrados y actualizaciones en cascada si se configuran."),
+/* Tema 27 */
+Q("Tema 27 · Outlook, Teams y OneDrive","alta","novedad","En Outlook 365, los destinatarios incluidos en el campo CCO (con copia oculta):",["Reciben el correo y ven al resto de destinatarios","Reciben el correo sin que los demás destinatarios vean su dirección","Solo reciben los archivos adjuntos","Reciben el correo con un día de retraso"],1,"CCO oculta las direcciones a los demás destinatarios: imprescindible al enviar a muchos ciudadanos para no exponer sus correos.","Teams y OneDrive entraron con Outlook en el Tema 27 del programa 2026."),
+Q("Tema 27 · Outlook, Teams y OneDrive","alta","novedad","En Microsoft Teams, la organización básica del trabajo en equipo se estructura en:",["Equipos, que contienen canales donde se mantienen conversaciones y archivos","Solo chats individuales","Carpetas de correo","Listas de distribución"],0,"Teams: equipos > canales (conversaciones, archivos, pestañas). Además hay chat, reuniones y llamadas.","Teams es novedad del programa 2026: el tribunal pregunta su estructura básica."),
+Q("Tema 27 · Outlook, Teams y OneDrive","alta","novedad","OneDrive es el servicio de Microsoft 365 que permite:",["Hacer videollamadas","Almacenar archivos en la nube, sincronizarlos entre dispositivos y compartirlos con permisos","Gestionar el correo electrónico","Crear presentaciones"],1,"OneDrive: almacenamiento en la nube con sincronización, uso compartido con permisos y control de versiones.","OneDrive es novedad del programa 2026 junto a Teams."),
+Q("Tema 27 · Outlook, Teams y OneDrive","media","novedad","Al compartir un archivo de OneDrive mediante un vínculo, lo más seguro al enviarlo a una persona concreta es:",["Crear un vínculo que pueda usar cualquiera que lo tenga","Compartirlo con personas específicas y, si procede, solo con permiso de lectura","Enviarlo como adjunto a toda la lista de contactos","Publicarlo en la intranet"],1,"Compartir con personas específicas y permiso de lectura (o edición solo si hace falta) evita que el enlace circule sin control."),
+Q("Tema 27 · Outlook, Teams y OneDrive","media","funcion","Las reglas de Outlook 365 sirven para:",["Bloquear el correo entrante","Automatizar acciones sobre los mensajes, como moverlos a carpetas según el remitente o el asunto","Cambiar la contraseña de la cuenta","Aumentar el tamaño del buzón"],1,"Las reglas automatizan la organización del correo: mover, marcar, reenviar o eliminar según condiciones."),
+Q("Tema 27 · Outlook, Teams y OneDrive","media","novedad","Durante una reunión de Teams, para mostrar a los participantes el contenido de tu pantalla se usa la opción:",["Levantar la mano","Compartir contenido","Silenciar","Fondo de pantalla"],1,"Compartir contenido permite mostrar pantalla completa, una ventana o una presentación de PowerPoint."),
+Q("Tema 27 · Outlook, Teams y OneDrive","baja","funcion","En Outlook, la diferencia entre Responder y Responder a todos es que esta última:",["Envía la respuesta solo al remitente","Incluye en la respuesta a todos los destinatarios del mensaje original","Reenvía el mensaje a otro buzón","Guarda la respuesta como borrador"],1,"Responder a todos incluye a remitente y destinatarios en copia: hay que usarlo con cuidado para no saturar buzones."),
+/* Tema 28 */
+Q("Tema 28 · Internet e IA","alta","novedad","Al usar un asistente de inteligencia artificial en el trabajo, la conducta correcta es:",["Introducir datos personales de ciudadanos para obtener respuestas más precisas","No introducir datos personales ni confidenciales y verificar siempre la información que genera","Copiar sus respuestas en documentos oficiales sin revisarlas","Usarlo para firmar resoluciones automáticamente"],1,"Uso responsable de la IA (epígrafe nuevo del Tema 28): nada de datos personales o confidenciales, y verificar la salida, porque puede contener errores o invenciones.","Asistentes de IA y uso responsable entraron en el programa 2026."),
+Q("Tema 28 · Internet e IA","alta","novedad","Cuando un asistente de IA genera información falsa presentándola como cierta (por ejemplo, una norma o una fecha que no existe), se habla de:",["Sesgo algorítmico","Alucinación","Sobreajuste","Cifrado"],1,"Las «alucinaciones» de la IA son respuestas plausibles pero falsas: por eso hay que contrastar con fuentes oficiales como el BOE.","Riesgos de la IA: epígrafe nuevo del Tema 28 en el programa 2026."),
+Q("Tema 28 · Internet e IA","media","concepto","En un navegador web, el candado junto a la dirección y el protocolo HTTPS indican que:",["La página es oficial de una Administración","La conexión con el sitio está cifrada","La página no contiene publicidad","El sitio está libre de virus"],1,"HTTPS cifra la comunicación entre navegador y servidor; no garantiza que el sitio sea oficial ni seguro en su contenido."),
+Q("Tema 28 · Internet e IA","media","atajo","En los navegadores web habituales, abrir una pestaña nueva se hace con:",["Ctrl + T","Ctrl + N únicamente","Ctrl + P","Alt + F4"],0,"Ctrl + T abre pestaña nueva; Ctrl + Mayús + T reabre la última pestaña cerrada y Ctrl + H abre el historial."),
+Q("Tema 28 · Internet e IA","media","novedad","Un vídeo falso generado con IA que imita la imagen y la voz de una persona real se denomina:",["Phishing","Deepfake","Malware","Cookie"],1,"Los deepfakes son un riesgo creciente de suplantación: desconfiar de vídeos o audios urgentes que pidan dinero o datos y verificar por otro canal."),
+Q("Tema 28 · Internet e IA","baja","concepto","Las cookies de un sitio web son:",["Programas antivirus","Pequeños archivos que el sitio guarda en el navegador para recordar información de la visita","Contraseñas almacenadas en el servidor","Copias de seguridad de la página"],1,"Las cookies guardan preferencias y datos de sesión; las de terceros se usan para publicidad y seguimiento."),
+Q("Tema 28 · Internet e IA","media","novedad","Si un asistente de IA te da una respuesta sobre un plazo administrativo, antes de usarla debes:",["Fiarte si la respuesta es muy detallada","Contrastarla con la norma vigente en una fuente oficial, como el BOE","Preguntarle otra vez al mismo asistente","Compartirla con los compañeros para validarla"],1,"La IA puede equivocarse o estar desactualizada: la fuente válida es la norma publicada en el BOE o la sede oficial.")
+];
+/* ================= PSICOTÉCNICAS VERBALES ================= */
+var ORTO=[
+Q("Psicotécnicas · Ortografía","alta","verbal","Señale la palabra escrita correctamente:",["Exuberante","Exhuberante","Esuberante","Exuberánte"],0,"«Exuberante» se escribe con x y sin h. La h intercalada es el error que busca el tribunal."),
+Q("Psicotécnicas · Ortografía","alta","verbal","Señale la palabra escrita correctamente:",["Inexcusable","Inescusable","Inexcusáble","Hinexcusable"],0,"«Inexcusable»: con x y sin h inicial."),
+Q("Psicotécnicas · Ortografía","media","verbal","Señale la palabra escrita correctamente:",["Absorver","Absorber","Abzorber","Absorverr"],1,"«Absorber» se escribe con b: absorber, absorbente, absorción."),
+Q("Psicotécnicas · Ortografía","media","verbal","Señale la oración escrita correctamente:",["Haber si viene mañana","A ver si viene mañana","Haver si viene mañana","A ber si viene mañana"],1,"«A ver» (preposición + infinitivo) frente a «haber» (verbo auxiliar). Clásico de ortografía."),
+Q("Psicotécnicas · Ortografía","alta","verbal","Señale la palabra escrita correctamente:",["Excepción","Escepción","Exepción","Excepsión"],0,"«Excepción» con x y c: excepción, excepcional."),
+Q("Psicotécnicas · Ortografía","media","verbal","Señale la palabra escrita correctamente:",["Gerente","Jerente","Guerente","Gerénte"],0,"«Gerente» se escribe con g, como gestión o gerencia."),
+Q("Psicotécnicas · Ortografía","media","verbal","Señale la palabra escrita correctamente:",["Cónyuge","Cónyugue","Conyuge","Cónyuje"],0,"«Cónyuge» es esdrújula y se escribe con g."),
+Q("Psicotécnicas · Ortografía","baja","verbal","Señale la palabra escrita correctamente:",["Vahído","Vaído","Bahído","Vahido"],0,"«Vahído» lleva h intercalada y tilde por hiato.")
+];
+var SINANT=[
+Q("Psicotécnicas · Sinónimos","alta","verbal","Señale el sinónimo de «sucinto»:",["Extenso","Breve","Confuso","Repetitivo"],1,"Sucinto = breve, conciso, resumido."),
+Q("Psicotécnicas · Antónimos","alta","verbal","Señale el antónimo de «efímero»:",["Pasajero","Duradero","Breve","Frágil"],1,"Efímero es lo que dura poco; su antónimo es duradero o permanente."),
+Q("Psicotécnicas · Sinónimos","media","verbal","Señale el sinónimo de «discrepar»:",["Acordar","Dissentir","Callar","Aprobar"],1,"Discrepar = disentir, no estar de acuerdo."),
+Q("Psicotécnicas · Antónimos","media","verbal","Señale el antónimo de «opaco»:",["Transparente","Oscuro","Denso","Mate"],0,"Opaco es lo que no deja pasar la luz; su antónimo es transparente."),
+Q("Psicotécnicas · Sinónimos","media","verbal","Señale el sinónimo de «inequívoco»:",["Dudoso","Claro","Oculto","Variable"],1,"Inequívoco = que no admite duda, claro y evidente."),
+Q("Psicotécnicas · Antónimos","media","verbal","Señale el antónimo de «prolijo»:",["Cuidadoso","Descuidado","Detallado","Esmerado"],1,"Prolijo es cuidadoso y esmerado; su antónimo es descuidado."),
+Q("Psicotécnicas · Sinónimos","baja","verbal","Señale el sinónimo de «vetusto»:",["Nuevo","Antiguo","Fuerte","Lujoso"],1,"Vetusto = muy antiguo o viejo."),
+Q("Psicotécnicas · Antónimos","alta","verbal","Señale el antónimo de «árido»:",["Seco","Fértil","Estéril","Yermo"],1,"Árido es seco y estéril; su antónimo en este contexto es fértil."),
+Q("Psicotécnicas · Sinónimos","media","verbal","Señale el sinónimo de «cauto»:",["Imprudente","Prudente","Rápido","Tímido"],1,"Cauto = prudente, que actúa con precaución."),
+Q("Psicotécnicas · Antónimos","media","verbal","Señale el antónimo de «superfluo»:",["Innecesario","Necesario","Excesivo","Sobrante"],1,"Superfluo es lo que sobra o no es necesario; su antónimo es necesario."),
+Q("Psicotécnicas · Sinónimos","baja","verbal","Señale el sinónimo de «anodino»:",["Interesante","Insignificante","Doloroso","Ruidoso"],1,"Anodino = insignificante, sin interés ni sustancia."),
+Q("Psicotécnicas · Antónimos","media","verbal","Señale el antónimo de «frugal»:",["Moderado","Derrochador","Sobrio","Parco"],1,"Frugal es moderado en el gasto o la comida; su antónimo es derrochador.")
+];
+/* ================= PSICOTÉCNICAS NUMÉRICAS (generadas) ================= */
+function numOpts(ans,spread){
+  var set=[ans],guard=0;
+  while(set.length<4&&guard++<60){
+    var d=pick(spread)*(Math.random()<0.5?-1:1);
+    var v=Math.round((ans+d)*100)/100;
+    if(v>0&&set.indexOf(v)<0)set.push(v);
+  }
+  while(set.length<4)set.push(ans+set.length*2);
+  var sh=shuffle(set);
+  return{o:sh.map(function(x){return String(x).replace(".",",");}),a:sh.indexOf(ans)};
+}
+function genNum(){
+  var tipo=rnd(9),q,e,ans,spread;
+  if(tipo===0){var base=pick([120,150,200,240,300,400,500,600,800]);var pct=pick([10,15,20,25,30,40,60,75]);
+    ans=base*pct/100;q="¿Cuánto es el "+pct+" % de "+base+"?";e=pct+" % de "+base+" = "+base+" × "+pct+"/100 = "+ans+".";spread=[5,10,15,20];}
+  else if(tipo===1){var precio=pick([40,50,60,80,100,120,150,200]);var dto=pick([10,20,25,30,50]);
+    ans=precio*(100-dto)/100;q="Un artículo cuesta "+precio+" € y se le aplica un descuento del "+dto+" %. ¿Cuánto se paga finalmente?";
+    e="Descuento: "+precio+" × "+dto+"/100 = "+(precio*dto/100)+" €. Precio final: "+precio+" − "+(precio*dto/100)+" = "+ans+" €.";spread=[2,4,5,10];}
+  else if(tipo===2){var a=2+rnd(8),x=3+rnd(15),b=1+rnd(20);var c=a*x+b;
+    ans=x;q="Resuelva la ecuación: "+a+"x + "+b+" = "+c;q+=".";e=a+"x = "+c+" − "+b+" = "+(c-b)+"; x = "+(c-b)+"/"+a+" = "+x+".";spread=[1,2,3];}
+  else if(tipo===3){var ini=2+rnd(20),paso=pick([2,3,4,5,6,7,-2,-3]);if(paso<0)ini=40+rnd(30);
+    var s=[ini,ini+paso,ini+2*paso,ini+3*paso];ans=ini+4*paso;
+    q="¿Qué número sigue la serie "+s.join(", ")+", …?";e="Cada término "+(paso>0?"suma":"resta")+" "+Math.abs(paso)+": "+s[3]+(paso>0?" + ":" − ")+Math.abs(paso)+" = "+ans+".";spread=[1,2,Math.abs(paso)];}
+  else if(tipo===4){var ini2=2+rnd(6),r=pick([2,3]);var s2=[ini2,ini2*r,ini2*r*r,ini2*r*r*r];ans=ini2*r*r*r*r;
+    q="¿Qué número sigue la serie "+s2.join(", ")+", …?";e="Cada término se multiplica por "+r+": "+s2[3]+" × "+r+" = "+ans+".";spread=[r,2*r,4];}
+  else if(tipo===5){var n1=pick([4,6,8,10,12]),per=pick([3,4,5,6]);var dias=pick([6,8,9,10,12,15]);
+    ans=n1*per; /* obreros-dias: si n1 obreros tardan dias, total trabajo n1*dias; pregunta inversa */
+    var obr2=n1*2;ans=dias/2;if(ans%1!==0){dias=dias+1;ans=dias/2;}
+    q=pick(["Si ",""])+n1+" empleados archivan un lote de expedientes en "+dias+" días, ¿cuántos días tardarán "+obr2+" empleados trabajando al mismo ritmo?";
+    e="Es proporcionalidad inversa: el doble de empleados tarda la mitad de días: "+dias+"/2 = "+ans+" días.";spread=[1,2,3];}
+  else if(tipo===6){var vals=[];var suma=0;for(var i=0;i<4;i++){var v=4+rnd(20);vals.push(v);suma+=v;}
+    ans=Math.round(suma/4*100)/100;q="La media aritmética de los números "+vals.join(", ")+" es:";
+    e="Suma: "+vals.join(" + ")+" = "+suma+". Media: "+suma+"/4 = "+String(ans).replace(".",",")+".";spread=[0.5,1,1.5,2];}
+  else if(tipo===7){var vel=pick([40,50,60,80,90,100]),horas=pick([2,3,4,5]);ans=vel*horas;
+    q="Un vehículo circula a "+vel+" km/h durante "+horas+" horas. ¿Qué distancia recorre?";
+    e="Distancia = velocidad × tiempo = "+vel+" × "+horas+" = "+ans+" km.";spread=[10,20,vel/2];}
+  else{var total=pick([120,180,240,300,360,480]);var frac=pick([[1,3],[1,4],[2,3],[3,4],[1,6],[5,6]]);
+    ans=total*frac[0]/frac[1];q="De "+total+" expedientes, se han resuelto "+frac[0]+"/"+frac[1]+" del total. ¿Cuántos expedientes se han resuelto?";
+    e=total+" × "+frac[0]+"/"+frac[1]+" = "+ans+" expedientes.";spread=[10,20,30];}
+  var no=numOpts(ans,spread);
+  return Q("Psicotécnicas · Numéricas",Math.random()<0.6?"alta":"media","num",q,no.o,no.a,e);
+}
+/* ================= BLOQUES DE TABLA ================= */
+var TABLAS=[
+{cap:"Préstamos de libros por sucursal y trimestre",filas:["Sucursal Norte","Sucursal Centro","Sucursal Sur","Bibliobús"],cols:["1.er trim.","2.º trim.","3.er trim.","4.º trim."],min:80,max:320,unidad:"préstamos"},
+{cap:"Desplazamientos del personal por unidad y mes (km)",filas:["Unidad A","Unidad B","Unidad C","Unidad D"],cols:["Enero","Febrero","Marzo","Abril"],min:120,max:640,unidad:"km"},
+{cap:"Expedientes resueltos por servicio y trimestre",filas:["Registro","Licencias","Ayudas","Sanciones"],cols:["1.er trim.","2.º trim.","3.er trim.","4.º trim."],min:45,max:260,unidad:"expedientes"},
+{cap:"Atenciones al público por canal y mes",filas:["Presencial","Telefónico","Telemático","Cita previa"],cols:["Mayo","Junio","Julio","Agosto"],min:60,max:420,unidad:"atenciones"}
+];
+function genTabla(def){
+  var datos=def.filas.map(function(){return def.cols.map(function(){
+    return def.min+5*rnd(Math.floor((def.max-def.min)/5));});});
+  var html='<div class="tcap">'+esc(def.cap)+'</div><div class="twrap"><table class="data"><tr><th></th>'+
+    def.cols.map(function(c){return "<th>"+esc(c)+"</th>";}).join("")+"</tr>"+
+    def.filas.map(function(f,i){return "<tr><td>"+esc(f)+"</td>"+datos[i].map(function(v){return "<td>"+v+"</td>";}).join("")+"</tr>";}).join("")+
+    "</table></div>";
+  function sumaFila(i){return datos[i].reduce(function(a,b){return a+b;},0);}
+  function sumaCol(j){return datos.reduce(function(a,f){return a+f[j];},0);}
+  var qs=[];
+  var i1=rnd(4);var t1=sumaFila(i1);
+  var o1=numOpts(t1,[10,20,30,50]);
+  qs.push({q:"Según la tabla, ¿cuál es el total anual de «"+def.filas[i1]+"»?",o:o1.o,a:o1.a,
+    e:"Suma de la fila: "+datos[i1].join(" + ")+" = "+t1+" "+def.unidad+"."});
+  var j1=rnd(4);var t2=sumaCol(j1);
+  var o2=numOpts(t2,[10,20,30,50]);
+  qs.push({q:"Según la tabla, ¿cuál es el total de «"+def.cols[j1]+"» sumando todas las filas?",o:o2.o,a:o2.a,
+    e:"Suma de la columna: "+datos.map(function(f){return f[j1];}).join(" + ")+" = "+t2+" "+def.unidad+"."});
+  var i2=rnd(4),j2=rnd(4),j3=(j2+1+rnd(3))%4;
+  var dif=Math.abs(datos[i2][j2]-datos[i2][j3]);
+  var o3=numOpts(dif,[5,10,15,20]);
+  qs.push({q:"En «"+def.filas[i2]+"», ¿qué diferencia hay entre «"+def.cols[j2]+"» ("+datos[i2][j2]+") y «"+def.cols[j3]+"» ("+datos[i2][j3]+")?",o:o3.o,a:o3.a,
+    e:"Diferencia: |"+datos[i2][j2]+" − "+datos[i2][j3]+"| = "+dif+" "+def.unidad+"."});
+  var totales=def.filas.map(function(_,i){return sumaFila(i);});
+  var imax=totales.indexOf(Math.max.apply(null,totales));
+  var orden=shuffle([0,1,2,3]);
+  qs.push({q:"Según la tabla, ¿qué fila registra el mayor total anual?",o:orden.map(function(i){return def.filas[i];}),a:orden.indexOf(imax),
+    e:"Totales: "+def.filas.map(function(f,i){return f+" "+totales[i];}).join("; ")+". El mayor es «"+def.filas[imax]+"»."});
+  var i3=rnd(4);var media=Math.round(sumaFila(i3)/4*100)/100;
+  var o5=numOpts(media,[5,10,15]);
+  qs.push({q:"¿Cuál es la media por periodo de «"+def.filas[i3]+"»?",o:o5.o,a:o5.a,
+    e:"Total "+sumaFila(i3)+" entre 4 periodos = "+String(media).replace(".",",")+" "+def.unidad+" de media."});
+  var gran=totales.reduce(function(a,b){return a+b;},0);
+  var i4=rnd(4);var pct=Math.round(totales[i4]/gran*100);
+  var o6=numOpts(pct,[3,5,8]);
+  qs.push({q:"Aproximadamente, ¿qué porcentaje del total general representa «"+def.filas[i4]+"»?",o:o6.o.map(function(x){return x+" %";}),a:o6.a,
+    e:"«"+def.filas[i4]+"» suma "+totales[i4]+" de un total general de "+gran+": "+totales[i4]+"/"+gran+" ≈ "+pct+" %."});
+  return qs.map(function(x){
+    var qq=Q("Psicotécnicas · Tabla","alta","tabla",x.q,x.o,x.a,x.e);
+    qq.tabla=html;return qq;});
+}
+/* ================= MONTAJE DEL EXAMEN ================= */
+var usados={};
+function temaNum(q){var m=/Tema (\d+)/.exec(q.t);return m?parseInt(m[1],10):99;}
+function elegir(pool,n){
+  function clave(q){return q.q+'|'+q.o[0];}
+  var libres=shuffle(pool.filter(function(q){return !usados[clave(q)];}));
+  var resto=shuffle(pool.filter(function(q){return usados[clave(q)];}));
+  var sel=libres.concat(resto).slice(0,n);
+  sel.forEach(function(q){usados[clave(q)]=1;});
+  return sel;
+}
+function preparar(q,parte,reserva,grupo){
+  var idx=shuffle([0,1,2,3]);
+  return{t:q.t,p:q.p,w:q.w,q:q.q,e:q.e,tabla:q.tabla||null,parte:parte,reserva:!!reserva,grupo:grupo,
+    o:idx.map(function(i){return q.o[i];}),a:idx.indexOf(q.a)};
+}
+function montarExamen(){
+  var consti=B1.filter(function(q){return temaNum(q)<=5;});
+  var restoB1=B1.filter(function(q){return temaNum(q)>5;});
+  var p1=[];
+  elegir(consti,11).forEach(function(q){p1.push(preparar(q,1,false,"Bloque I"));});
+  elegir(restoB1,19).forEach(function(q){p1.push(preparar(q,1,false,"Bloque I"));});
+  elegir(ORTO,3).forEach(function(q){p1.push(preparar(q,1,false,"Psicotécnicas"));});
+  elegir(SINANT,6).forEach(function(q){p1.push(preparar(q,1,false,"Psicotécnicas"));});
+  for(var i=0;i<9;i++)p1.push(preparar(genNum(),1,false,"Psicotécnicas"));
+  var defs=shuffle(TABLAS).slice(0,2);
+  defs.forEach(function(d){genTabla(d).forEach(function(q){p1.push(preparar(q,1,false,"Psicotécnicas"));});});
+  var res1=[];
+  elegir(B1,3).forEach(function(q){res1.push(preparar(q,1,true,"Reserva 1ª parte"));});
+  elegir(ORTO.concat(SINANT),1).forEach(function(q){res1.push(preparar(q,1,true,"Reserva 1ª parte"));});
+  res1.push(preparar(genNum(),1,true,"Reserva 1ª parte"));
+  var p2=[];
+  elegir(B2A,13).forEach(function(q){p2.push(preparar(q,2,false,"Actividad administrativa"));});
+  elegir(B2B,37).forEach(function(q){p2.push(preparar(q,2,false,"Ofimática"));});
+  var res2=[];
+  elegir(B2B,3).forEach(function(q){res2.push(preparar(q,2,true,"Reserva 2ª parte"));});
+  elegir(B2A,1).forEach(function(q){res2.push(preparar(q,2,true,"Reserva 2ª parte"));});
+  res2.push(preparar(elegir(B2B,1)[0],2,true,"Reserva 2ª parte"));
+  return p1.concat(res1).concat(p2).concat(res2);
+}
+
+return{montar:montarExamen,
+  conteo:function(){return{b1:B1.length,b2a:B2A.length,b2b:B2B.length,orto:ORTO.length,sinant:SINANT.length}}};
+})();
+</script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
