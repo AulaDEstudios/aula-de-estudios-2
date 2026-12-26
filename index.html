@@ -4394,5 +4394,214 @@ document.addEventListener("DOMContentLoaded",init);
         ensure();
       })();
 </script>
+<!-- aula-firebase-sync:inicio -->
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+<script data-aula-firebase-sync="1">
+(function(){
+"use strict";
+var APP_ID="aula";
+var KEY_RE=/^(opositatest-|aula-)/;
+var META_KEY="aula-sync-meta-v1";
+var BACKUP_KEY="aula-sync-copia-previa-"+APP_ID;
+var rawSet=Storage.prototype.setItem, rawRemove=Storage.prototype.removeItem;
+var user=null, auth=null, db=null, syncing=false, queued=false, initialDone=false, dirty=false, lastPull=0, statusText="Sin sesión", lastOk=0;
+function relevant(k){return !!k && KEY_RE.test(k) && k.indexOf("aula-sync-")!==0 && k!=="aula-ayuda-tickets" && !/quiz-v1$/.test(k);}
+function meta(){try{return JSON.parse(localStorage.getItem(META_KEY)||"{}")}catch(e){return{}}}
+function saveMeta(m){try{rawSet.call(localStorage,META_KEY,JSON.stringify(m))}catch(e){}}
+function deviceId(){var m=meta();if(!m.device){m.device="disp-"+Math.random().toString(36).slice(2,10);saveMeta(m);}return m.device;}
+function collect(){var datos={},m=meta();for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);if(relevant(k))datos[k]=localStorage.getItem(k);}return{datos:datos,keyTimes:m.keyTimes||{},deleted:m.deleted||{}};}
+function hash(s){var h=0;for(var i=0;i<s.length;i++){h=((h<<5)-h+s.charCodeAt(i))|0;}return String(h);}
+function hora(ts){try{return new Date(ts).toLocaleTimeString("es-ES",{hour:"2-digit",minute:"2-digit"})}catch(e){return""}}
+function setStatus(t,ok){statusText=t;if(ok)lastOk=Date.now();var b=document.getElementById("aula-cuenta-btn");if(b){b.textContent=(user?"Cuenta · ":"Cuenta · ")+t;b.title=user?user.email:"Crear cuenta o entrar para sincronizar";}var s=document.getElementById("aula-cuenta-estado");if(s)s.textContent=t+(user?" · "+user.email:"");}
+function parse(v){try{return JSON.parse(v)}catch(e){return undefined}}
+function isObj(v){return v&&typeof v==="object"&&!Array.isArray(v)}
+function identity(v){if(isObj(v)){var id=v.id||v.qid||v.preguntaId||v.temaId||v.fecha||v.at||v.ts;if(id!==undefined)return "id:"+String(id)+(v.tema!==undefined?":"+v.tema:"");}return "json:"+JSON.stringify(v);}
+function mergeVal(a,b,path,preferB){
+  if(JSON.stringify(a)===JSON.stringify(b))return a;
+  if(isObj(a)&&isObj(b)){var out={},keys={};Object.keys(a).forEach(function(k){keys[k]=1});Object.keys(b).forEach(function(k){keys[k]=1});
+    Object.keys(keys).forEach(function(k){out[k]=(k in a&&k in b)?mergeVal(a[k],b[k],path+"."+k,preferB):(k in a?a[k]:b[k]);});return out;}
+  if(Array.isArray(a)&&Array.isArray(b)){var map={},order=[];
+    a.concat(b).forEach(function(v){var id=identity(v);if(!(id in map)){map[id]=v;order.push(id);}else if(isObj(map[id])&&isObj(v)){map[id]=mergeVal(map[id],v,path,preferB);}});
+    return order.map(function(id){return map[id]});}
+  if(typeof a==="number"&&typeof b==="number"&&/(count|total|acierto|respondid|xp|nivel|racha|minut|segund|tiempo|hechas|completad)/i.test(path))return Math.max(a,b);
+  return preferB?b:a;
+}
+function mergeKey(lv,cv,lt,ct,lastSync){
+  var lp=parse(lv),cp=parse(cv);
+  if(lp!==undefined&&cp!==undefined&&((isObj(lp)&&isObj(cp))||(Array.isArray(lp)&&Array.isArray(cp)))){
+    if(lastSync===0||(lt>lastSync&&ct>lastSync)||lt===ct)return JSON.stringify(mergeVal(lp,cp,"",ct>lt));
+  }
+  return ct>lt?cv:lv;
+}
+function applyDatos(datos){
+  var antes=collect().datos,changed=false;
+  Object.keys(antes).forEach(function(k){if(!(k in datos)){rawRemove.call(localStorage,k);changed=true;}});
+  Object.keys(datos).forEach(function(k){if(antes[k]!==datos[k]){rawSet.call(localStorage,k,datos[k]);changed=true;}});
+  return changed;
+}
+function backupLocal(datos){try{rawSet.call(localStorage,BACKUP_KEY,JSON.stringify({guardadaEn:new Date().toISOString(),app:APP_ID,datos:datos}))}catch(e){}}
+function appRef(){return db.collection("usuarios").doc(user.uid).collection("apps").doc(APP_ID);}
+function upload(){
+  if(!user||!db)return Promise.resolve(false);
+  if(syncing){queued=true;return Promise.resolve(false);}
+  syncing=true;setStatus("Sincronizando…");
+  var c=collect(),now=Date.now();
+  var payload={version:1,app:APP_ID,actualizadoEn:now,dispositivo:deviceId(),datos:c.datos,keyTimes:c.keyTimes,deleted:c.deleted};
+  var texto=JSON.stringify(payload),gen=String(now),trozos=[];
+  for(var i=0;i<texto.length;i+=600000)trozos.push(texto.slice(i,i+600000));
+  if(!trozos.length)trozos=[""];
+  var ref=appRef(),batch=db.batch();
+  trozos.forEach(function(t,i){batch.set(ref.collection("trozos").doc(gen+"-"+i),{generacion:gen,orden:i,datos:t});});
+  batch.set(ref,{app:APP_ID,actualizadoEn:firebase.firestore.FieldValue.serverTimestamp(),updatedAtMs:now,dispositivo:deviceId(),generacion:gen,trozos:trozos.length,bytes:texto.length});
+  return batch.commit().then(function(){
+    var m=meta();m.uid=user.uid;m.lastSyncAt=now;m.lastHash=hash(texto);saveMeta(m);dirty=false;setStatus("Sincronizado "+hora(now),true);
+    ref.collection("trozos").get().then(function(snap){var b=db.batch(),n=0;snap.forEach(function(d){if(d.data().generacion!==gen){b.delete(d.ref);n++;}});if(n)b.commit().catch(function(){});}).catch(function(){});
+    return true;
+  }).catch(function(e){setStatus("Error al sincronizar");return false;}).then(function(r){
+    syncing=false;if(queued){queued=false;scheduleUpload(300);}return r;
+  });
+}
+var uploadTimer=null;
+function scheduleUpload(ms){if(!user||!initialDone)return;clearTimeout(uploadTimer);uploadTimer=setTimeout(upload,ms||2500);}
+function downloadAndMerge(){
+  if(!user||!db||syncing)return Promise.resolve(false);
+  syncing=true;setStatus("Sincronizando…");lastPull=Date.now();
+  var ref=appRef();
+  return ref.get().then(function(snap){
+    if(!snap.exists){syncing=false;var m0=meta();
+      if(m0.uid&&m0.uid!==user.uid){backupLocal(collect().datos);applyDatos({});var mm=meta();mm.keyTimes={};mm.deleted={};saveMeta(mm);}
+      return upload().then(function(){return true;});}
+    var man=snap.data(),gen=man.generacion,n=man.trozos||0,gets=[];
+    for(var i=0;i<n;i++)gets.push(ref.collection("trozos").doc(gen+"-"+i).get());
+    return Promise.all(gets).then(function(docs){
+      var texto=docs.map(function(d){return d.exists?(d.data().datos||""):""}).join("");
+      var cloud=JSON.parse(texto);
+      if(cloud.app!==APP_ID)throw new Error("app distinta");
+      var local=collect(),m=meta(),lastSync=m.lastSyncAt||0;
+      var otraCuenta=m.uid&&m.uid!==user.uid;
+      var merged={},keyTimes={},deleted={};
+      if(otraCuenta){
+        backupLocal(local.datos);merged=cloud.datos||{};keyTimes=cloud.keyTimes||{};deleted=cloud.deleted||{};
+      }else{
+        var keys={};Object.keys(local.datos).forEach(function(k){keys[k]=1});Object.keys(cloud.datos||{}).forEach(function(k){keys[k]=1});
+        var allDel={};[local.deleted,cloud.deleted||{}].forEach(function(src){Object.keys(src).forEach(function(k){allDel[k]=Math.max(allDel[k]||0,src[k]||0)});});
+        Object.keys(keys).forEach(function(k){
+          var lv=local.datos[k],cv=(cloud.datos||{})[k],lt=(local.keyTimes||{})[k]||0,ct=(cloud.keyTimes||{})[k]||0,del=allDel[k]||0;
+          keyTimes[k]=Math.max(lt,ct);
+          if(lv===cv){if(lv!==undefined)merged[k]=lv;return;}
+          if(lv===undefined){if(del>=ct&&del>0){deleted[k]=del;}else merged[k]=cv;return;}
+          if(cv===undefined){if(del>=lt&&del>0){deleted[k]=del;}else merged[k]=lv;return;}
+          merged[k]=mergeKey(lv,cv,lt,ct,lastSync);
+        });
+        Object.keys(allDel).forEach(function(k){if(!(k in merged))deleted[k]=allDel[k];});
+        var difiere=JSON.stringify(merged)!==JSON.stringify(local.datos);
+        if(difiere)backupLocal(local.datos);
+      }
+      var changed=applyDatos(merged);
+      var m2=meta();m2.uid=user.uid;m2.keyTimes=keyTimes;m2.deleted=deleted;m2.lastSyncAt=cloud.actualizadoEn||man.updatedAtMs||Date.now();saveMeta(m2);
+      syncing=false;
+      var mergedTexto=JSON.stringify(merged),cloudTexto=JSON.stringify(cloud.datos||{});
+      var finish=function(){setStatus("Sincronizado "+hora(Date.now()),true);
+        if(changed){var flag="aula-sync-recarga-"+user.uid+"-"+(cloud.actualizadoEn||gen);
+          try{if(!sessionStorage.getItem(flag)){sessionStorage.setItem(flag,"1");location.reload();}}catch(e){}}
+        return true;};
+      if(mergedTexto!==cloudTexto)return upload().then(finish);
+      return finish();
+    });
+  }).catch(function(e){syncing=false;setStatus(navigator.onLine===false?"Sin conexión · guardado aquí":"Error al sincronizar");return false;});
+}
+/* Detectar cambios locales sin tocar el funcionamiento de la app */
+Storage.prototype.setItem=function(k,v){var r=rawSet.apply(this,arguments);
+  if(this===localStorage&&relevant(k)){var m=meta();m.keyTimes=m.keyTimes||{};m.keyTimes[k]=Date.now();if(m.deleted)delete m.deleted[k];saveMeta(m);dirty=true;scheduleUpload();}
+  return r;};
+Storage.prototype.removeItem=function(k){var r=rawRemove.apply(this,arguments);
+  if(this===localStorage&&relevant(k)){var m=meta();m.deleted=m.deleted||{};m.deleted[k]=Date.now();saveMeta(m);dirty=true;scheduleUpload();}
+  return r;};
+document.addEventListener("visibilitychange",function(){
+  if(document.visibilityState==="hidden"){if(dirty)upload();}
+  else if(user&&initialDone&&Date.now()-lastPull>60000){if(dirty)upload().then(downloadAndMerge);else downloadAndMerge();}
+});
+window.addEventListener("pagehide",function(){if(dirty)upload();});
+window.addEventListener("online",function(){if(user&&initialDone)downloadAndMerge();});
+/* Interfaz */
+function el(html){var d=document.createElement("div");d.innerHTML=html;return d.firstChild;}
+function buildUI(){
+  if(document.getElementById("aula-cuenta-btn"))return;
+  var style=document.createElement("style");
+  style.textContent="#aula-cuenta-btn{position:fixed;top:calc(env(safe-area-inset-top,0px) + 64px);right:10px;z-index:9990;border:1px solid rgba(0,0,0,.18);background:rgba(255,255,255,.94);color:#17365d;border-radius:999px;padding:7px 12px;font:600 13px system-ui,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,.16);max-width:62vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}"
+  +"#aula-cuenta-btn.en-cabecera{position:static;margin-left:auto;box-shadow:none;flex:0 1 auto}"
+  +"#aula-cuenta-fondo{position:fixed;inset:0;z-index:10000;background:rgba(10,20,40,.55);display:none;align-items:center;justify-content:center;padding:16px;box-sizing:border-box}"
+  +"#aula-cuenta-caja{background:#fff;color:#17233b;border-radius:18px;max-width:420px;width:100%;padding:22px;box-sizing:border-box;font:16px system-ui,sans-serif;box-shadow:0 18px 50px rgba(0,0,0,.3)}"
+  +"#aula-cuenta-caja h2{margin:0 0 8px;font-size:22px}#aula-cuenta-caja p{line-height:1.45;color:#43536b}"
+  +"#aula-cuenta-caja label{display:block;font-weight:600;margin:14px 0 5px}"
+  +"#aula-cuenta-caja input{width:100%;box-sizing:border-box;padding:12px;border:1px solid #b9c4d6;border-radius:10px;font-size:16px}"
+  +"#aula-cuenta-caja button{border:0;border-radius:11px;padding:12px 14px;font-weight:700;font-size:15px;cursor:pointer}"
+  +".aula-cuenta-principal{background:#1769d2;color:#fff;width:100%;margin-top:16px}.aula-cuenta-sec{background:#e8eef7;color:#17365d;width:100%;margin-top:9px}"
+  +"#aula-cuenta-msg{min-height:22px;color:#9b2226;font-weight:600}#aula-cuenta-estado{font-weight:700;color:#1769d2}"
+  +"@media(max-width:640px){#aula-cuenta-btn{top:calc(env(safe-area-inset-top,0px) + 58px);font-size:12px;padding:6px 10px}}";
+  document.head.appendChild(style);
+  var btn=document.createElement("button");btn.id="aula-cuenta-btn";btn.type="button";btn.textContent="Cuenta · Sin sesión";
+  btn.setAttribute("data-aula-firebase-sync","1");
+  var cab=document.querySelector(".topbar-in");
+  if(cab){btn.className="en-cabecera";cab.appendChild(btn);}else document.body.appendChild(btn);
+  var fondo=el('<div id="aula-cuenta-fondo" role="dialog" aria-modal="true" aria-label="Cuenta y sincronización"><div id="aula-cuenta-caja">'
+    +'<h2>Tu cuenta</h2><p id="aula-cuenta-estado">Sin sesión</p>'
+    +'<p>Con tu cuenta, tu progreso se guarda también en la nube y se sincroniza entre teléfono y tablet. Cada persona debe usar su propia cuenta.</p>'
+    +'<div id="aula-cuenta-form"><label for="aula-cuenta-email">Correo</label><input id="aula-cuenta-email" type="email" autocomplete="email" inputmode="email">'
+    +'<label for="aula-cuenta-clave">Clave</label><input id="aula-cuenta-clave" type="password" autocomplete="current-password">'
+    +'<button type="button" class="aula-cuenta-principal" id="aula-cuenta-entrar">Entrar</button>'
+    +'<button type="button" class="aula-cuenta-sec" id="aula-cuenta-crear">Crear cuenta nueva</button>'
+    +'<button type="button" class="aula-cuenta-sec" id="aula-cuenta-recuperar">Olvidé mi clave</button></div>'
+    +'<div id="aula-cuenta-sesion" style="display:none"><button type="button" class="aula-cuenta-principal" id="aula-cuenta-ahora">Sincronizar ahora</button>'
+    +'<button type="button" class="aula-cuenta-sec" id="aula-cuenta-salir">Salir de la cuenta</button></div>'
+    +'<p id="aula-cuenta-msg"></p><button type="button" class="aula-cuenta-sec" id="aula-cuenta-cerrar">Cerrar</button></div></div>');
+  document.body.appendChild(fondo);
+  function msg(t){document.getElementById("aula-cuenta-msg").textContent=t||"";}
+  function refresh(){document.getElementById("aula-cuenta-form").style.display=user?"none":"block";
+    document.getElementById("aula-cuenta-sesion").style.display=user?"block":"none";setStatus(statusText);}
+  btn.onclick=function(){fondo.style.display="flex";msg("");refresh();};
+  fondo.addEventListener("click",function(e){if(e.target===fondo)fondo.style.display="none";});
+  document.getElementById("aula-cuenta-cerrar").onclick=function(){fondo.style.display="none";};
+  function cred(){return{email:document.getElementById("aula-cuenta-email").value.trim(),clave:document.getElementById("aula-cuenta-clave").value};}
+  function error(e){var c=(e&&e.code)||"";
+    if(c.indexOf("invalid-credential")>=0||c.indexOf("wrong-password")>=0||c.indexOf("user-not-found")>=0)return"Correo o clave no válidos.";
+    if(c.indexOf("email-already-in-use")>=0)return"Ese correo ya tiene cuenta. Pulsa Entrar.";
+    if(c.indexOf("weak-password")>=0)return"La clave debe tener al menos 6 caracteres.";
+    if(c.indexOf("invalid-email")>=0)return"Escribe un correo válido.";
+    if(c.indexOf("network")>=0)return"Sin conexión. Tu progreso sigue guardado en este aparato.";
+    return"No se pudo. Inténtalo de nuevo.";}
+  document.getElementById("aula-cuenta-entrar").onclick=function(){var c=cred();msg("Entrando…");
+    auth.signInWithEmailAndPassword(c.email,c.clave).then(function(){msg("");fondo.style.display="none";}).catch(function(e){msg(error(e));});};
+  document.getElementById("aula-cuenta-crear").onclick=function(){var c=cred();msg("Creando cuenta…");
+    auth.createUserWithEmailAndPassword(c.email,c.clave).then(function(){msg("");fondo.style.display="none";}).catch(function(e){msg(error(e));});};
+  document.getElementById("aula-cuenta-recuperar").onclick=function(){var c=cred();if(!c.email){msg("Escribe primero tu correo.");return;}
+    auth.sendPasswordResetEmail(c.email).then(function(){msg("Te hemos enviado un correo para cambiar la clave.");}).catch(function(e){msg(error(e));});};
+  document.getElementById("aula-cuenta-ahora").onclick=function(){msg("Sincronizando…");downloadAndMerge().then(function(){msg("");refresh();});};
+  document.getElementById("aula-cuenta-salir").onclick=function(){msg("Guardando antes de salir…");
+    upload().then(function(){return auth.signOut();}).then(function(){msg("");refresh();}).catch(function(){msg("No se pudo salir. Inténtalo de nuevo.");});};
+  window.__aulaCuentaRefresh=refresh;
+}
+function init(){
+  buildUI();
+  if(!window.firebase){setStatus("Sin conexión · guardado aquí");return;}
+  try{
+    if(!firebase.apps.length)firebase.initializeApp({apiKey:"AIzaSyC5faIPcA1JDEvd9uLOxP5Dztvc89Jxd6o",authDomain:"aula-de-estudios-d391f.firebaseapp.com",projectId:"aula-de-estudios-d391f",storageBucket:"aula-de-estudios-d391f.firebasestorage.app",messagingSenderId:"133305593452",appId:"1:133305593452:web:b7e289f20ddc05608ff249",measurementId:"G-X0E0YXG8QY"});
+    auth=firebase.auth();db=firebase.firestore();
+    auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(function(){});
+    auth.onAuthStateChanged(function(u){
+      user=u;initialDone=false;
+      if(window.__aulaCuentaRefresh)window.__aulaCuentaRefresh();
+      if(!u){setStatus("Sin sesión");return;}
+      setStatus("Sincronizando…");
+      downloadAndMerge().then(function(){initialDone=true;if(dirty)scheduleUpload(500);});
+    });
+  }catch(e){setStatus("Error al sincronizar");}
+}
+if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init);else init();
+})();
+</script>
+<!-- aula-firebase-sync:fin -->
 </body>
 </html>
