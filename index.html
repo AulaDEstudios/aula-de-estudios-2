@@ -1918,6 +1918,12 @@ var state={course:null,view:"inicio",filtro:"todos",quiz:null,pending:null,
   temaSel:null,statsSlug:null,metaOpen:false,sesionOpen:false,reco:null};
 var perfil=Object.assign({nombre:"Opositor/a",inicial:"O",color:"#2f6fd0",colorName:"azul",
   notif:[true,true,true,false]},lsGet("aula-perfil-v1",{}));
+if(!perfil||typeof perfil!=="object"||Array.isArray(perfil))perfil={};
+if(!Array.isArray(perfil.notif))perfil.notif=[true,true,true,false];
+["nombre","inicial","color","colorName"].forEach(function(k){
+  if(typeof perfil[k]!=="string"||!perfil[k])delete perfil[k]});
+perfil=Object.assign({nombre:"Opositor/a",inicial:"O",color:"#2f6fd0",colorName:"azul",
+  notif:[true,true,true,false]},perfil);
 function savePerfil(){lsSet("aula-perfil-v1",perfil);applyPerfil()}
 function applyPerfil(){
   $$(".js-avatar").forEach(function(el){el.textContent=perfil.inicial;
@@ -2079,6 +2085,10 @@ function goto(view){
       else if(view==="simulacros")renderSimulacros();
       else if(view==="estadisticas")renderStats();
     }catch(e2){}
+  }
+  if(view==="temario"){
+    var lista=$("#temarioList");
+    if(lista&&!lista.children.length){try{renderTemario()}catch(e){}}
   }
   updateVolverVisibility();
 }
@@ -3796,6 +3806,11 @@ function renderTemario(){
   if(!v.read||typeof v.read!=="object")v.read={};
   $("#temarioHeadSub").textContent="Pulsa un "+c.unidad+" de "+c.short+
     " y elige: leer el temario con subrayado por toque, ver sus plantillas o hacer el test allí mismo.";
+  if(!c.temas||!c.temas.length){
+    $("#temarioList").innerHTML='<div class="card"><p>No se han podido cargar los temas.</p>'+
+      '<button type="button" class="btn" onclick="location.reload()">Recargar</button></div>';
+    return;
+  }
   $("#temarioList").innerHTML=c.temas.map(function(t){
     var secs=t.desarrollo?t.desarrollo.length:0;
     var leidos=Math.min(secs,Array.isArray(v.read[t.id])?v.read[t.id].length:0);
@@ -4508,8 +4523,8 @@ function renderStats(){
 
 /* ================= Arranque y eventos ================= */
 function init(){
-  injectVolver();
-  applyPerfil();
+  try{injectVolver()}catch(e){}
+  try{applyPerfil()}catch(e){}
   var saved=null;
   try{saved=localStorage.getItem("aula-oposicion-seleccionada")}catch(e){}
   if(saved&&COURSES.some(function(c){return c.slug===saved})){
@@ -5047,7 +5062,7 @@ return{montar:montar,conteo:function(){return{banco:BANCO.length,supuestos:SUPUE
    un test/simulacro no se recarga: sale un botón discreto «Actualizar».
    En cada publicación hay que subir el marcador AULA_VERSION de abajo y
    el version.json junto a index.html con el mismo valor (fecha AAAAMMDDHHMM). */
-window.AULA_VERSION="202612271705";
+window.AULA_VERSION="202612272150";
 (function(){
   var comprobando=false;
   function enExamen(){
@@ -5067,7 +5082,7 @@ window.AULA_VERSION="202612271705";
   }
   function recargar(version){
     try{sessionStorage.setItem("aula-autoupdate-to",version)}catch(e){}
-    var url=location.pathname+"?v="+encodeURIComponent(version)+(location.hash||"");
+    var url=location.pathname+"?v="+encodeURIComponent(version)+"&t="+Date.now()+(location.hash||"");
     location.replace(url);
   }
   function comprobar(){
@@ -5081,7 +5096,10 @@ window.AULA_VERSION="202612271705";
         if(nueva<=String(window.AULA_VERSION))return;
         var ya="";
         try{ya=sessionStorage.getItem("aula-autoupdate-to")||""}catch(e){}
-        if(enExamen()||ya===nueva){botonActualizar(nueva);return}
+        var intentos=0;
+        try{intentos=Number(sessionStorage.getItem("aula-autoupdate-n-"+nueva)||0)}catch(e){}
+        if(enExamen()||intentos>=3){botonActualizar(nueva);return}
+        try{sessionStorage.setItem("aula-autoupdate-n-"+nueva,String(intentos+1))}catch(e){}
         recargar(nueva);
       })
       .catch(function(){comprobando=false});
