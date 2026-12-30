@@ -5291,7 +5291,7 @@ return{montar:montar,conteo:function(){return{banco:BANCO.length,supuestos:SUPUE
    un test/simulacro no se recarga: sale un botón discreto «Actualizar».
    En cada publicación hay que subir el marcador AULA_VERSION de abajo y
    el version.json junto a index.html con el mismo valor (fecha AAAAMMDDHHMM). */
-window.AULA_VERSION="202612280945";
+window.AULA_VERSION="202612301000";
 (function(){
   var comprobando=false;
   function enExamen(){
@@ -5353,7 +5353,7 @@ window.AULA_VERSION="202612280945";
 var APP_ID="aula";
 /* Registro solo para aprobados: Tafa aprueba cada correo y se añade aquí.
    Las cuentas ya existentes antes del corte siguen entrando y sincronizando. */
-var AULA_APROBADOS=["auladestudios@gmail.com"];
+var AULA_APROBADOS=["auladestudios@gmail.com","auladestudiosopo@gmail.com"];
 var AULA_CORTE_EXISTENTES=Date.parse("2026-12-27T09:00:00+01:00");
 function correoAprobado(email){
   var e=String(email||"").trim().toLowerCase();
@@ -5746,7 +5746,7 @@ function init(){
   buildUI();
   if(!window.firebase){setStatus("Sin conexión · guardado aquí");return;}
   try{
-    if(!firebase.apps.length)firebase.initializeApp({apiKey:"AIzaSyC5faIPcA1JDEvd9uLOxP5Dztvc89Jxd6o",authDomain:"aula-de-estudios-d391f.firebaseapp.com",projectId:"aula-de-estudios-d391f",storageBucket:"aula-de-estudios-d391f.firebasestorage.app",messagingSenderId:"133305593452",appId:"1:133305593452:web:b7e289f20ddc05608ff249",measurementId:"G-X0E0YXG8QY"});
+    if(!firebase.apps.length)firebase.initializeApp({apiKey:"AIzaSyDFNgf0F0jUO5EsMyNHvt6ZELfUdQcumVo",authDomain:"aula-de-estudios-783fe.firebaseapp.com",projectId:"aula-de-estudios-783fe",storageBucket:"aula-de-estudios-783fe.firebasestorage.app",messagingSenderId:"334684313176",appId:"1:334684313176:web:3e0c9933dd3373370edc2d"});
     auth=firebase.auth();db=firebase.firestore();
     auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(function(){});
     auth.onAuthStateChanged(function(u){
